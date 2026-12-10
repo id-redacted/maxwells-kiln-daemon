@@ -92,8 +92,9 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
 1. ~~Clone, check out `safety-fixes`, write CLAUDE.md.~~
 2. ~~Reproducible build: PlatformIO (keep Arduino IDE compatible if practical), pinned core 3.x and libraries, automated
    `~` placeholder patch, AsyncTCP core 0, GitHub Actions compile on every push. Fix compile errors in `safety-fixes`.~~
-3. Contactor defaults: `PID_Window` 20000–30000 ms (pref is uint16, max 65535), `MAX_Temperature` ~1260 °C (upstream 1350 is only the
-   MAX31855 limit), a sensible `Thermal_Runaway` value with guidance in pidkiln.conf.
+3. ~~Contactor defaults: `PID_Window` 20000–30000 ms (pref is uint16, max 65535), `MAX_Temperature` ~1260 °C (upstream 1350 is only the
+   MAX31855 limit), a sensible `Thermal_Runaway` value with guidance in pidkiln.conf.~~
+   Done: 30000 ms window, PID gains x6 (120/1.2/0.6), 1260 C, runaway 20 min.
 4. Remaining safety work, one PR each:
    - Heartbeat GPIO toggled from `Program_Loop` for the external watchdog; it stops on any abort or end.
    - CT checks: abort on significant current while output is commanded OFF (welded contactor); warn on low current while ON (element failure).
@@ -118,7 +119,14 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
   1 load, 2 line > 15 chars, 3 bad char, 4 temp > MAX_Temperature, 5 bad format, 6 > 40 lines.
   The parser memory bugs and the `togo` = 0 division by zero are fixed (`parse_program_line`, `ramp_rate_per_s`, both tested).
   A `togo` of 0 now means "no ramp": the next dwell step sets the target directly, which is a full-power climb.
-- `data/programs/program2.txt` has a 1340 °C step. It will be rejected (error 4) once `MAX_Temperature` drops to 1260 (task 3).
+- **PID gains scale with `PID_Window`.** The PID output is milliseconds of ON time per window, so a change to the window means multiplying Kp, Ki and Kd by the same ratio.
+  Changing `PID_Window` from the web UI during a firing does not update `SetOutputLimits` (it only re-applies the tunings), so the limits stay at the old window.
+- **No minimum contactor pulse yet.** A small PID output gives ON pulses of a few ms, which can chatter a contactor (pull-in takes about 20–50 ms).
+  The fix is a minimum ON/OFF time, around 1 s, in `relay_window_update`.
+- **Web prefs are saved with no range check:** `toInt()` is cast straight to uint8/uint16, so 70000 wraps to 4464. The HTML min/max is the only guard.
+  `Thermal_Runaway` is not on the web form at all; it can only be set in `pidkiln.conf`.
+- `MIN_Temperature` = 10 aborts a firing that starts below 10 °C (an unheated space in winter).
+  The `pidkiln.conf` NTP servers and GMT offsets are upstream's (Poland).
 
 ## Bench testing (required for each safety feature)
 Use LEDs or a lamp load on the relay-driver outputs, never the kiln. Scope or log-analyze the SSR1, EMR, ALARM and heartbeat pins.

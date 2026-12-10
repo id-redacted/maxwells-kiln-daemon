@@ -7,6 +7,7 @@ maxwells-kiln-daemon is forked from [Saur0o0n/PIDKiln](https://github.com/Saur0o
 - **Task watchdog guards the control loop** - upstream disabled all watchdogs. Now only `Program_Loop` is subscribed (10 s timeout, panic + reset), so a hung control loop can no longer freeze the heater relay ON, while a hung web server still cannot reset a firing. Abnormal resets are logged at boot; a running program is never resumed after a reset.
 - **Outputs forced LOW first in `setup()`** - relay/alarm pins were left floating until the end of setup (after WiFi connect). Hardware pull-downs on the relay driver inputs are still required for the reset/boot window.
 - **Aborts work in every active state** - `ABORT_Program()` ignored the `PR_THRESHOLD` state although the heater keeps running in it; web "End" and PID re-tuning also now include it.
+- **Contactor-friendly defaults** - `PID_Window` 30000 ms (at most one contactor cycle per 30 s; PID gains scaled x6 to match), `MAX_Temperature` 1260 C (stoneware; 1350 was only the MAX31855 limit), `Thermal_Runaway` 20 min. See the guidance in `data/etc/pidkiln.conf`.
 - **Thermal runaway check implemented** - `Thermal_Runaway` was documented in `pidkiln.conf` but never used. It now aborts (error `PR_ERR_THERMAL_RUNAWAY`) when heat is requested but the kiln does not gain 5 C within the window. Code default fixed to 0 (disabled), matching the config file - set a value for your kiln.
 
 ## Key features:
