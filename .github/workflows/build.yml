@@ -29,6 +29,13 @@ jobs:
       - name: Install PlatformIO (pinned)
         run: pip install platformio==6.2.0
 
+      - name: No bench-test hooks enabled
+        run: |
+          if grep -rnE '^\s*#define\s+BENCH_TEST_' --include='*.h' --include='*.ino' --include='*.cpp' . ; then
+            echo "::error::A BENCH_TEST_ define is enabled - that firmware deliberately breaks safety behaviour"; exit 1
+          fi
+          if grep -n 'BENCH_TEST' platformio.ini ; then echo "::error::BENCH_TEST flag in platformio.ini"; exit 1; fi
+
       - name: Unit tests (host)
         run: pio test -e native
 

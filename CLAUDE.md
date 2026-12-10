@@ -62,7 +62,7 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
   should arrive with the command-queue refactor. On-target tests (pin states through reset, the TWDT firing) need a bench board.
 
 ## Hardware design (target)
-- ESP32-WROVER. Pins: SSR1 (control) GPIO19, EMR (safety) GPIO21, ALARM GPIO26; HSPI MOSI13/MISO12/CLK14;
+- ESP32-WROVER. Pins: SSR1 (control) GPIO19, EMR (safety) GPIO21, ALARM GPIO26, HEARTBEAT GPIO25; HSPI MOSI13/MISO12/CLK14;
   thermocouple CS 27 (A, kiln) / 15 (B, housing); encoder 34/35/32.
 - Thermocouple: 8-gauge ceramic-sheathed type K or N. Planned move from MAX31855 to MAX31856 (60 Hz rejection, fault register, K/N/S).
 - Power: two 2-pole 40 A definite-purpose contactors with 24 VAC coils (40 VA HVAC transformer). Small SSRs or opto relays from the ESP32 drive the coils.
@@ -96,7 +96,7 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
    MAX31855 limit), a sensible `Thermal_Runaway` value with guidance in pidkiln.conf.~~
    Done: 30000 ms window, PID gains x6 (120/1.2/0.6), 1260 C, runaway 20 min.
 4. Remaining safety work, one PR each:
-   - Heartbeat GPIO toggled from `Program_Loop` for the external watchdog; it stops on any abort or end.
+   - ~~Heartbeat GPIO toggled from `Program_Loop` for the external watchdog; it stops on any abort or end.~~ GPIO25, 10 Hz.
    - CT checks: abort on significant current while output is commanded OFF (welded contactor); warn on low current while ON (element failure).
    - Latch the alarm output until acknowledged (upstream pulses it for `Alarm_Timeout` seconds).
    - Port the thermocouple layer to MAX31856: K/N selectable, fault register, 60 Hz filter, keep the error-grace logic.
@@ -129,10 +129,29 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
 - `MIN_Temperature` = 10 aborts a firing that starts below 10 °C (an unheated space in winter).
   The `pidkiln.conf` NTP servers and GMT offsets are upstream's (Poland).
 
+## Heartbeat / external watchdog
+- `HEARTBEAT_PIN` (GPIO25) toggles at 10 Hz (`HEARTBEAT_HALF_PERIOD_MS` 50) only while a program is active. The toggle is the **last** statement of each
+  `Program_Loop` iteration, so a hang anywhere in the loop stops it. The pin is LOW when idle, ended or aborted, and from boot.
+- The hardware must fail safe on both a stuck-HIGH and a stuck-LOW pin. Use a charge pump (AC-coupled, so only edges hold the relay)
+  or a retriggerable monostable. Either one drives a relay in series with the safety (EMR) contactor coil.
+- **Timeout:** it has to cover legitimate loop stalls, mostly SPIFFS log writes (`Add_log_line` every `LOG_Window`) and SPIFFS GC.
+  `END_Program` logs `Longest control loop gap during this program: N ms`. Set the timeout to at least 3x the worst N from a full bench
+  firing, and at least 1 s. About 2 s is a sensible start. Keep it below `CONTROL_WDT_TIMEOUT_MS` (10 s) so the hardware acts first.
+- `BENCH_TEST_HANG_AFTER_S` (PIDKiln.h) builds firmware that deliberately hangs the control loop. **Bench only.** CI fails if it is enabled in the repo.
+
 ## Bench testing (required for each safety feature)
 Use LEDs or a lamp load on the relay-driver outputs, never the kiln. Scope or log-analyze the SSR1, EMR, ALARM and heartbeat pins.
-- Watchdog: force a control-loop hang (debug hook: infinite loop in `Program_Loop`). Expect a TWDT reset within 10 s, outputs LOW,
-  no resume, and the reset reason logged. With the hardware watchdog fitted, the safety contactor must drop even if the ESP32 stays hung.
+- Heartbeat: scope GPIO25 together with EMR and SSR1.
+  1. At boot and reset it is LOW with no glitches. Starting a program starts 10 Hz (EMR closes at the same time).
+     End, web abort, LCD abort and a thermocouple-unplug abort each make it LOW within about 10 ms, with no more edges.
+  2. Size the timeout: run a full lamp-load program with `LOG_Window` at your real setting and read the
+     "Longest control loop gap" from the serial log or syslog.
+  3. With the external watchdog fitted, hold the ESP32 in reset (EN to GND) mid-program. The safety contactor must drop within the timeout.
+- Watchdog: flash a bench build with `-DBENCH_TEST_HANG_AFTER_S=60` and start a program on the lamp load.
+  - After 60 s the log prints "BENCH TEST: hanging control loop" and the heartbeat stops at whatever level it had.
+  - The external watchdog must drop the safety contactor within its timeout, even if SSR1 was frozen ON.
+  - The task watchdog then resets the ESP32 within 10 s. After the reset, outputs are LOW, the program is not resumed, and the reset reason is logged.
+  - Re-flash normal firmware afterwards.
 - Thermocouple: unplug it mid-run, which must abort, turn both outputs OFF and raise the alarm. Test with grace = 0 and grace > 0.
 - Runaway: disconnect the lamp load or pull the thermocouple from the heat source while heat is requested. Expect an abort after `Thermal_Runaway` minutes.
 - Force `PR_THRESHOLD`, then abort and "End" from web and LCD. Both outputs must go OFF.
