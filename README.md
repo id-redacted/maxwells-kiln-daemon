@@ -7,6 +7,7 @@ maxwells-kiln-daemon is forked from [Saur0o0n/PIDKiln](https://github.com/Saur0o
 - **Task watchdog guards the control loop** - upstream disabled all watchdogs. Now only `Program_Loop` is subscribed (10 s timeout, panic + reset), so a hung control loop can no longer freeze the heater relay ON, while a hung web server still cannot reset a firing. Abnormal resets are logged at boot; a running program is never resumed after a reset.
 - **Outputs forced LOW first in `setup()`** - relay/alarm pins were left floating until the end of setup (after WiFi connect). Hardware pull-downs on the relay driver inputs are still required for the reset/boot window.
 - **Aborts work in every active state** - `ABORT_Program()` ignored the `PR_THRESHOLD` state although the heater keeps running in it; web "End" and PID re-tuning also now include it.
+- **CT current checks** - a CT clamp on one heater leg (GPIO33) is sampled over whole mains cycles every 500 ms. Current while the heater is commanded OFF (welded contactor) aborts the program and latches the alarm; low current while ON (failed element) logs a warning. Replaces EmonLib, which assumed a 10-bit ADC and sampled less than one mains cycle on the ESP32.
 - **Alarm latches until acknowledged** - any abort, and boot after a watchdog/panic/brownout reset, latch the alarm output (upstream pulsed it for `Alarm_Timeout` seconds, default off). Acknowledge on the web page or LCD; no program can start while it is latched, nor while one is already running.
 - **Heartbeat for an external hardware watchdog** - GPIO25 toggles at 10 Hz only while a program is active and the control loop is running (the toggle is the loop's last statement); LOW when idle/ended/aborted. Wire it to a charge pump or retriggerable monostable in series with the safety contactor coil, so a hung or dead ESP32 drops the contactor without relying on firmware.
 - **Contactor-safe heater output** - the ON time is latched once per window (at most one contactor close per window) with a 1 s minimum ON/OFF time (`RELAY_MIN_PULSE_MS`); upstream re-evaluated it every 10 ms, so a moving PID output could pulse the relay for a few ms or several times per window.
@@ -201,7 +202,7 @@ Before flashing:
 ### Building with Arduino IDE / arduino-cli (unsupported, not CI-tested)
 
 The sketch still lives in the repo root, so it can be opened as an Arduino sketch. Clone it into a folder named `PIDKiln`.
-- Install the same versions as `platformio.ini`: ESP32 core 3.3.13, ESP32Async/AsyncTCP 3.6.1, ESP32Async/ESPAsyncWebServer 3.12.1, PID 1.2.1, U8g2 2.36.18, Syslog 2.0.0, EmonLib 1.1.0, and [Saur0o0n/MAX31855](https://github.com/Saur0o0n/MAX31855) at commit acba885.
+- Install the same versions as `platformio.ini`: ESP32 core 3.3.13, ESP32Async/AsyncTCP 3.6.1, ESP32Async/ESPAsyncWebServer 3.12.1, PID 1.2.1, U8g2 2.36.18, Syslog 2.0.0, and [Saur0o0n/MAX31855](https://github.com/Saur0o0n/MAX31855) at commit acba885.
 - The libraries must be compiled with `-DTEMPLATE_PLACEHOLDER=126 -DCONFIG_ASYNC_TCP_RUNNING_CORE=0 -DBOARD_HAS_PSRAM`.
   - With arduino-cli, pass `--build-property "compiler.cpp.extra_flags=..."` and the same for `compiler.c.extra_flags`.
   - In the IDE, put both lines in a `platform.local.txt` next to the core's `platform.txt`.

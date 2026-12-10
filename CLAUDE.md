@@ -25,7 +25,7 @@ Arduino sketch. All `.ino` files are concatenated by the Arduino builder (PIDKil
 - `PIDKiln.ino`: `setup()`, watchdog config, reset-reason logging, 1 Hz timer interrupt and semaphore.
 - `PIDKiln_program.ino`: program load, `START/END/ABORT/PAUSE_Program`, `SAFETY_Check`, `Thermal_Runaway_Check`,
   `Program_Loop` (control task: temperature read, PID, time-proportioned relay window).
-- `PIDKiln_addons.ino`: relay/EMR/alarm outputs, `Setup_Outputs_Safe`, MAX31855 reads with error-grace logic, EmonLib energy meter.
+- `PIDKiln_addons.ino`: relay/EMR/alarm outputs, `Setup_Outputs_Safe`, MAX31855 reads with error-grace logic, CT current reader (`Power_Loop`, the only CT reader) and energy logging.
 - `PIDKiln_http.ino`: ESPAsyncWebServer handlers and template processor (placeholder char `~`).
 - `PIDKiln_LCD.ino` / `PIDKiln_input.ino`: ST7920 128x64 LCD (U8g2, HW SPI on VSPI) and rotary encoder.
 - `PIDKiln_prefs.ino`: preference defaults, which `data/etc/pidkiln.conf` on SPIFFS overrides.
@@ -39,7 +39,7 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
 ## Build
 - PlatformIO, fully pinned in `platformio.ini`: pioarduino platform 55.03.313 = Arduino-ESP32 core 3.3.13 (IDF 5.5.6),
   board `esp-wrover-kit`, `default.csv` partitions (OTA, 1.25 MB app), SPIFFS. Libraries: ESP32Async AsyncTCP 3.6.1 and
-  ESPAsyncWebServer 3.12.1, PID 1.2.1, U8g2 2.36.18, Syslog 2.0.0, EmonLib 1.1.0, Saur0o0n/MAX31855 @ acba885.
+  ESPAsyncWebServer 3.12.1, PID 1.2.1, U8g2 2.36.18, Syslog 2.0.0, Saur0o0n/MAX31855 @ acba885. (EmonLib was dropped; the CT is read directly.)
 - `pio run` builds the firmware and `pio run -t buildfs` builds the SPIFFS image. CI (`.github/workflows/build.yml`) runs both on every push, using PlatformIO 6.2.0.
 - `src_dir = .` keeps the sketch in the root for Arduino IDE compatibility. `build_src_filter` only takes the merged `*.ino.cpp`.
 - Global flags: `TEMPLATE_PLACEHOLDER=126` ('~', since a quoted char doesn't survive PIO's escaping) and `CONFIG_ASYNC_TCP_RUNNING_CORE=0`.
@@ -97,7 +97,7 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
    Done: 30000 ms window, PID gains x6 (120/1.2/0.6), 1260 C, runaway 20 min.
 4. Remaining safety work, one PR each:
    - ~~Heartbeat GPIO toggled from `Program_Loop` for the external watchdog; it stops on any abort or end.~~ GPIO25, 10 Hz.
-   - CT checks: abort on significant current while output is commanded OFF (welded contactor); warn on low current while ON (element failure).
+   - ~~CT checks: abort on significant current while output is commanded OFF (welded contactor); warn on low current while ON (element failure).~~
    - ~~Latch the alarm output until acknowledged (upstream pulses it for `Alarm_Timeout` seconds).~~
    - Port the thermocouple layer to MAX31856: K/N selectable, fault register, 60 Hz filter, keep the error-grace logic.
 5. Later: MQTT / Home Assistant, Orton cone-fire presets (rate-adjusted final temp), firing-log export.
@@ -148,7 +148,23 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
 - **Not detected:** a plain power loss mid-firing (`ESP_RST_POWERON`). That needs a persisted "program running" flag (NVS or RTC memory), which is a follow-up.
 - Error numbers (`PROGRAM_ERROR_STATE`): 0 file load, 1 line too long, 2 bad char, 3 too hot, 4 too cold, 5 housing too hot,
   6 TC-A not connected, 7 TC-A error, 8 TC-A probe, 9 TC-B not connected, 10 TC-B error, 11 TC-B probe, 12 user abort,
-  13 thermal runaway, 14 abnormal reset. These are not the program-file error codes, which are listed above.
+  13 thermal runaway, 14 abnormal reset, 15 current while OFF. These are not the program-file error codes, which are listed above.
+
+## CT current checks
+- **Reading the CT:** GPIO33 (ADC1). `Power_Loop` is the only reader. Every 500 ms it samples `analogReadMilliVolts` for 2 whole mains cycles
+  and computes the RMS with the bias removed (`RmsAccumulator`). The result is converted with `CT_AMPS_PER_VOLT`.
+- **The checks:** `CurrentCheck` compares the current with the command, (SSR1 AND EMR). Readings within 500 ms of a command change are ignored,
+  and so is any reading taken while the command changed mid-window. A result needs 3 readings in a row.
+  - **More than `CT_OFF_MAX_A` (2 A, a compile-time constant on purpose) while commanded OFF:** `Power_Loop` sets `CT_Fault`, and `Program_Loop` acts on it.
+    During a program it aborts with `PR_ERR_CURRENT_WHEN_OFF` (15), which opens the safety contactor. When idle it latches the alarm.
+    ON readings in between don't reset the evidence, so a welded control contactor is caught even when its OFF periods are short.
+  - **Less than `CT_On_Min_Current` while commanded ON:** a warning only, logged and counted in the firing log.
+- **No CT fitted:** without the CT and its bias divider, GPIO33 floats. The OFF check will then (correctly) latch the alarm. Bench with the CT bias circuit
+  fitted, or comment out `ENERGY_MON_PIN`.
+- **Known limits:**
+  - The CT is on one leg only.
+  - With the kiln at 100% there are no OFF periods to check, so a welded control contactor is only caught at the first OFF period or at the end.
+  - If both contactors weld, firmware can only alarm. The hardware high-limit has to act.
 
 ## Bench testing (required for each safety feature)
 Use LEDs or a lamp load on the relay-driver outputs, never the kiln. Scope or log-analyze the SSR1, EMR, ALARM and heartbeat pins.
@@ -172,5 +188,14 @@ Use LEDs or a lamp load on the relay-driver outputs, never the kiln. Scope or lo
   4. Power-cycle normally (power-on reset). No alarm is raised, which is a known gap.
 - Runaway: disconnect the lamp load or pull the thermocouple from the heat source while heat is requested. Expect an abort after `Thermal_Runaway` minutes.
 - Force `PR_THRESHOLD`, then abort and "End" from web and LCD. Both outputs must go OFF.
+- CT checks: lamp load through the contactors, with the CT around one lamp lead. Use several turns through the CT to get a meaningful current from a lamp.
+  1. **Calibrate:** compare "CT: x A" in the debug log with a clamp meter, and adjust `CT_AMPS_PER_VOLT`.
+     With the outputs OFF, the reading must stay well below 2 A (noise floor).
+  2. **Welded contactor:** bridge the control contactor's load contacts mid-program, which simulates a weld. Within about 3 s of the next OFF period,
+     the program aborts with error 15, EMR opens and the alarm latches.
+     Leave the bridge on with the program ended: the alarm re-latches after each acknowledge while current flows.
+  3. **Element failure:** set `CT_On_Min_Current` above the lamp current. While ON, the "WARNING: heater current" log appears once per episode,
+     and the firing log shows the count.
+  4. **No false trips:** run a full lamp-load program with the 30 s window and the 1 s minimum pulse. There must be no error 15 and no warnings at a correct threshold.
 - Over-temperature: lower `MAX_Temperature` below ambient + heat-gun temperature. Expect `PR_ERR_TOO_HOT`.
 - Reset / brownout / power-cycle: scope the output pins through reset and boot. They must never glitch high.
