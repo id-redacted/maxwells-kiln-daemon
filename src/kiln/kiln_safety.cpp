@@ -58,22 +58,36 @@ bool relay_window_update(uint32_t now_ms, uint32_t &window_start_ms, uint16_t wi
 }
 
 
-uint8_t parse_program_line(const char *p_line, uint8_t len, uint16_t max_temp, uint16_t prg[3]){
-uint8_t a=len,pos=2;
-int multi=1;
+uint8_t parse_program_line(const char *line, uint8_t len, uint16_t max_temp, uint16_t out[3]){
+uint32_t val[3]={0,0,0};
+uint8_t field=0,digits=0;
 
-  prg[2]=0;prg[1]=prg[0]=0;
-  while(a--){
-    if(p_line[a]=='\0') continue;
-    if(p_line[a]<48 || p_line[a]>58) return 3;  // if this are not numbers or : - exit
-    if(p_line[a]==58){ // separator :
-      multi=1;
-      pos--;
+  out[0]=out[1]=out[2]=0;
+  for(uint8_t i=0;i<len;i++)                         // characters first, so "620.5:..." still reports a bad char
+    if(!((line[i]>='0' && line[i]<='9') || line[i]==':')) return PRG_LINE_BAD_CHAR;
+
+  for(uint8_t i=0;i<len;i++){
+    if(line[i]==':'){
+      if(!digits || field==2) return PRG_LINE_BAD_FORMAT;   // empty field or a 4th field
+      field++;
+      digits=0;
     }else{
-      prg[pos]+=multi*(p_line[a]-48);
-      multi*=10;
+      if(++digits>5) return PRG_LINE_BAD_FORMAT;
+      val[field]=val[field]*10+(uint32_t)(line[i]-'0');
     }
   }
-  if(prg[0]>max_temp) return 4;   // check if we do not exceed max temperature
-  return 0;
+  if(field!=2 || !digits) return PRG_LINE_BAD_FORMAT;       // fewer than 3 fields, or empty last field
+  for(uint8_t f=0;f<3;f++) if(val[f]>65535) return PRG_LINE_BAD_FORMAT;
+  if(val[0]>max_temp) return PRG_LINE_TOO_HOT;
+
+  out[0]=(uint16_t)val[0];
+  out[1]=(uint16_t)val[1];
+  out[2]=(uint16_t)val[2];
+  return PRG_LINE_OK;
+}
+
+
+float ramp_rate_per_s(double from_temp, double to_temp, uint16_t togo_min){
+  if(!togo_min) return 0;
+  return (float)(to_temp-from_temp)/(togo_min*60);
 }

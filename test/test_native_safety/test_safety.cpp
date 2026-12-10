@@ -1,9 +1,9 @@
 /*
 ** Host-side unit tests for the plain C++ safety core (src/kiln).   pio test -e native
 **
-** These pin down CURRENT behaviour (characterisation tests) so that refactors and the planned safety work
+** These pin down current behaviour (characterisation tests) so that refactors and the planned safety work
 ** can't change it by accident. Tests marked "KNOWN BUG" document behaviour that a follow-up PR will fix -
-** when fixing, change the expectation in the same commit as the code.
+** when fixing, change the expectation in the same commit as the code. "was:" notes record fixed bugs.
 */
 #include <string.h>
 #include <unity.h>
@@ -269,34 +269,95 @@ void test_parse_valid_lines(){
 
 void test_parse_temperature_limit(){
   assert_line("1260:1:1", 0, 1260, 1, 1);
-  assert_line("1261:1:1", 4, 0, 0, 0);
+  assert_line("1261:1:1", PRG_LINE_TOO_HOT, 0, 0, 0);
 }
 
 void test_parse_rejects_bad_characters(){
-  assert_line("10a0:60:30", 3, 0, 0, 0);
-  assert_line("-5:60:30",   3, 0, 0, 0);
-  assert_line("1000;60:30", 3, 0, 0, 0);   // ';' is just past ':' in ASCII
-  assert_line("1000/60:30", 3, 0, 0, 0);   // '/' is just before '0'
-  assert_line("1000 :60:30",3, 0, 0, 0);
+  assert_line("10a0:60:30", PRG_LINE_BAD_CHAR, 0, 0, 0);
+  assert_line("-5:60:30",   PRG_LINE_BAD_CHAR, 0, 0, 0);
+  assert_line("1000;60:30", PRG_LINE_BAD_CHAR, 0, 0, 0);   // ';' is just past ':' in ASCII
+  assert_line("1000/60:30", PRG_LINE_BAD_CHAR, 0, 0, 0);   // '/' is just before '0'
+  assert_line("1000 :60:30",PRG_LINE_BAD_CHAR, 0, 0, 0);
 }
 
-void test_parse_KNOWN_BUG_short_lines_fill_from_the_end(){
-  // KNOWN BUG: fields are filled back to front, so a missing field shifts the others.
-  assert_line("1000:60", 0, 0, 1000, 60);  // intended probably temp 1000, togo 60 - runs as temp 0
-  assert_line("1000",    0, 0, 0, 1000);
-  assert_line("",        0, 0, 0, 0);
+void test_parse_rejects_wrong_field_count(){
+  assert_line("1000:60",   PRG_LINE_BAD_FORMAT, 0, 0, 0);   // was: temp 0, togo 1000, dwell 60
+  assert_line("1000",      PRG_LINE_BAD_FORMAT, 0, 0, 0);
+  assert_line("",          PRG_LINE_BAD_FORMAT, 0, 0, 0);
+  assert_line("1:2:3:4",   PRG_LINE_BAD_FORMAT, 0, 0, 0);   // was: write outside out[]
+  assert_line("1:2:3:4:5:6:7", PRG_LINE_BAD_FORMAT, 0, 0, 0);
+  assert_line(":::::::",   PRG_LINE_BAD_FORMAT, 0, 0, 0);
 }
 
-void test_parse_skips_embedded_nul(){
+void test_parse_rejects_empty_fields(){
+  assert_line("1000::30",  PRG_LINE_BAD_FORMAT, 0, 0, 0);
+  assert_line(":60:30",    PRG_LINE_BAD_FORMAT, 0, 0, 0);
+  assert_line("1000:60:",  PRG_LINE_BAD_FORMAT, 0, 0, 0);
+}
+
+void test_parse_rejects_oversized_fields(){
+  assert_line("100000:1:1",    PRG_LINE_BAD_FORMAT, 0, 0, 0);   // 6 digits
+  assert_line("1:1234567890:1",PRG_LINE_BAD_FORMAT, 0, 0, 0);   // was: int overflow
+  assert_line("1:70000:1",     PRG_LINE_BAD_FORMAT, 0, 0, 0);   // > 65535 - was: silently wrapped
+  assert_line("1:65535:65535", 0, 1, 65535, 65535);
+}
+
+void test_parse_bad_char_reported_before_format(){
+  assert_line("1:2:3:a", PRG_LINE_BAD_CHAR, 0, 0, 0);
+  assert_line("620.5:180:120", PRG_LINE_BAD_CHAR, 0, 0, 0);     // data/programs/vfail2.txt
+}
+
+void test_parse_rejects_embedded_nul(){
   const char line[]={'1','0','0',':','5','\0',':','2'};
   uint16_t out[3];
-  TEST_ASSERT_EQUAL_UINT8(0, parse_program_line(line, sizeof(line), 1260, out));
-  TEST_ASSERT_EQUAL_UINT16(100, out[0]);
-  TEST_ASSERT_EQUAL_UINT16(5,   out[1]);
-  TEST_ASSERT_EQUAL_UINT16(2,   out[2]);
+  TEST_ASSERT_EQUAL_UINT8(PRG_LINE_BAD_CHAR, parse_program_line(line, sizeof(line), 1260, out));
 }
-// Not tested here on purpose (undefined behaviour today, fixed in the parser PR):
-//   more than two ':' (writes outside out[]), fields longer than 9 digits (int overflow).
+
+void test_parse_output_zeroed_on_failure(){
+  uint16_t out[3]={1,2,3};
+  TEST_ASSERT_EQUAL_UINT8(PRG_LINE_TOO_HOT, parse_program_line("1361:10:10", 10, 1260, out));
+  TEST_ASSERT_EQUAL_UINT16(0, out[0]);
+  TEST_ASSERT_EQUAL_UINT16(0, out[1]);
+  TEST_ASSERT_EQUAL_UINT16(0, out[2]);
+}
+
+void test_parse_max_length_line_does_not_read_past_len(){
+  // Exactly 15 chars (the loader's limit), not NUL-terminated: must only read len bytes.
+  const char line[15]={'1','2','0','0',':','0','0','0','6','0',':','0','0','3','0'};
+  uint16_t out[3];
+  TEST_ASSERT_EQUAL_UINT8(0, parse_program_line(line, 15, 1260, out));
+  TEST_ASSERT_EQUAL_UINT16(1200, out[0]);
+  TEST_ASSERT_EQUAL_UINT16(60,   out[1]);
+  TEST_ASSERT_EQUAL_UINT16(30,   out[2]);
+}
+
+/*
+** Ramp rate (Program_calculate_steps)
+*/
+void test_ramp_rate_heating_and_cooling(){
+  TEST_ASSERT_EQUAL_FLOAT(980.0f/3600, ramp_rate_per_s(20, 1000, 60));
+  TEST_ASSERT_EQUAL_FLOAT(-400.0f/1800, ramp_rate_per_s(1000, 600, 30));
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, ramp_rate_per_s(500, 500, 10));
+}
+
+void test_ramp_rate_matches_original_formula(){
+  // Original: (float)(to-from)/(togo*60) - must be bit-identical for togo > 0
+  const double from[]={21.37, 95, 600, 1260};
+  const uint16_t to[]={95, 1260, 20, 600};
+  const uint16_t togo[]={1, 180, 9999, 45};
+  for(int i=0;i<4;i++){
+    float orig=(float)(to[i]-from[i])/(togo[i]*60);
+    TEST_ASSERT_EQUAL_FLOAT(orig, ramp_rate_per_s(from[i], to[i], togo[i]));
+  }
+}
+
+void test_ramp_rate_zero_minutes_is_finite(){
+  // was: division by zero -> set_temp = inf (heater 100%) for ~10 s
+  float r=ramp_rate_per_s(20, 1000, 0);
+  TEST_ASSERT_FLOAT_IS_DETERMINATE(r);
+  TEST_ASSERT_EQUAL_FLOAT(0.0f, r);
+  TEST_ASSERT_FLOAT_IS_DETERMINATE(ramp_rate_per_s(1000, 1000, 0));   // was 0/0 = NaN
+}
 
 
 int main(int, char **){
@@ -337,7 +398,16 @@ int main(int, char **){
   RUN_TEST(test_parse_valid_lines);
   RUN_TEST(test_parse_temperature_limit);
   RUN_TEST(test_parse_rejects_bad_characters);
-  RUN_TEST(test_parse_KNOWN_BUG_short_lines_fill_from_the_end);
-  RUN_TEST(test_parse_skips_embedded_nul);
+  RUN_TEST(test_parse_rejects_wrong_field_count);
+  RUN_TEST(test_parse_rejects_empty_fields);
+  RUN_TEST(test_parse_rejects_oversized_fields);
+  RUN_TEST(test_parse_bad_char_reported_before_format);
+  RUN_TEST(test_parse_rejects_embedded_nul);
+  RUN_TEST(test_parse_output_zeroed_on_failure);
+  RUN_TEST(test_parse_max_length_line_does_not_read_past_len);
+
+  RUN_TEST(test_ramp_rate_heating_and_cooling);
+  RUN_TEST(test_ramp_rate_matches_original_formula);
+  RUN_TEST(test_ramp_rate_zero_minutes_is_finite);
   return UNITY_END();
 }
