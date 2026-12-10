@@ -114,13 +114,11 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
 - A failed SPIFFS mount returns early from `setup()`. Outputs stay LOW, but the device appears dead with no error shown.
 - `disableCore0WDT()/disableCore1WDT()` after the TWDT reconfigure are redundant, and they may log "failed to remove IDLE task".
 
-- **Program-file parser bugs** (`parse_program_line` / `add_program_line`). Program files can be uploaded over the web, so these are reachable from the network:
-  - More than two `:` underflows the field index, which writes outside `prg[3]` on the stack (memory corruption).
-  - `Load_program` allows 15-char lines, but `add_program_line` `strcpy`s into `char p_line[15]`, a 1-byte stack overflow.
-  - Lines with fewer than three fields fill from the end: `1000:60` runs as temp 0, togo 1000 min, dwell 60.
-  - Fields longer than 9 digits overflow the `int` multiplier (undefined behaviour).
-- **`togo` = 0 in a program step** divides by zero in `Program_calculate_steps`. `temp_incr` becomes inf or NaN, so `set_temp` is inf for up to
-  about 10 s (heater 100%) until the dwell step sets the target. A NaN setpoint leaves the output off.
+- **Program files** must be exactly `temp:togo:dwell`. Error codes are shown on the upload page and LCD:
+  1 load, 2 line > 15 chars, 3 bad char, 4 temp > MAX_Temperature, 5 bad format, 6 > 40 lines.
+  The parser memory bugs and the `togo` = 0 division by zero are fixed (`parse_program_line`, `ramp_rate_per_s`, both tested).
+  A `togo` of 0 now means "no ramp": the next dwell step sets the target directly, which is a full-power climb.
+- `data/programs/program2.txt` has a 1340 °C step. It will be rejected (error 4) once `MAX_Temperature` drops to 1260 (task 3).
 
 ## Bench testing (required for each safety feature)
 Use LEDs or a lamp load on the relay-driver outputs, never the kiln. Scope or log-analyze the SSR1, EMR, ALARM and heartbeat pins.
