@@ -2,11 +2,63 @@
 ** Function for relays (SSR, EMR) and temperature sensors
 **
 */
-#include <MAX31855.h>
-
-// Initialize SPI and MAX31855
 SPIClass *ESP32_SPI = new SPIClass(HSPI);
+
+#ifdef TC_CHIP_MAX31856
+/*
+** MAX31856 driver - register level, no library. The decoding and checks are in src/kiln (decode_max31856).
+** Continuous conversion (~100 ms at 60 Hz), so a read never waits.
+*/
+#define MAX31856_SPI SPISettings(1000000, MSBFIRST, SPI_MODE1)
+#define MAX31856_CR1_EXPECTED(type) ((uint8_t)tc_type_code(type))   // 1 sample (no averaging) + type
+
+void MAX31856_write(uint8_t cs, uint8_t reg, uint8_t val){
+  ESP32_SPI->beginTransaction(MAX31856_SPI);
+  digitalWrite(cs, LOW);
+  ESP32_SPI->transfer(reg | 0x80);
+  ESP32_SPI->transfer(val);
+  digitalWrite(cs, HIGH);
+  ESP32_SPI->endTransaction();
+}
+
+// All 16 registers in one transaction - configuration, temperatures and faults from one consistent snapshot
+void MAX31856_read_all(uint8_t cs, uint8_t regs[16]){
+  ESP32_SPI->beginTransaction(MAX31856_SPI);
+  digitalWrite(cs, LOW);
+  ESP32_SPI->transfer(0x00);
+  for(uint8_t i=0;i<16;i++) regs[i]=ESP32_SPI->transfer(0xFF);
+  digitalWrite(cs, HIGH);
+  ESP32_SPI->endTransaction();
+}
+
+void MAX31856_setup(uint8_t cs, char type){
+  pinMode(cs, OUTPUT);
+  digitalWrite(cs, HIGH);
+  MAX31856_write(cs, 0x00, MAX31856_CR0_EXPECTED(TC_MAINS_HZ) & 0x7F);   // stop conversions - filter may only change then
+  MAX31856_write(cs, 0x01, MAX31856_CR1_EXPECTED(type));
+  MAX31856_write(cs, 0x09, 0x00);                                       // no cold-junction offset
+  MAX31856_write(cs, 0x00, MAX31856_CR0_EXPECTED(TC_MAINS_HZ) | MAX31856_CR0_FAULTCLR);   // start, clear faults
+}
+
+// Read one MAX31856. Returns the decoded reading; logs any fault.
+TcReading MAX31856_read(uint8_t cs, char type, const char *name){
+  uint8_t regs[16];
+  MAX31856_read_all(cs, regs);
+  TcReading t=decode_max31856(regs, MAX31856_CR0_EXPECTED(TC_MAINS_HZ), MAX31856_CR1_EXPECTED(type));
+  if(t.status==TC_NO_CHIP){
+    DBG dbgLog(LOG_ERR,"[ADDONS] MAX31856 for %s did not respond or lost its configuration (CR0=0x%02X CR1=0x%02X, expected 0x%02X 0x%02X)\n",
+      name, regs[0], regs[1], MAX31856_CR0_EXPECTED(TC_MAINS_HZ), MAX31856_CR1_EXPECTED(type));
+  }else if(t.status==TC_FAULT){
+    char txt[64];
+    max31856_fault_text(t.sr, txt, sizeof(txt));
+    DBG dbgLog(LOG_ERR,"[ADDONS] %s fault 0x%02X: %s%s\n", name, t.sr, txt, (t.sr & 0x01) ? " - thermocouple open/not connected" : "");
+  }
+  return t;
+}
+#else
+#include <MAX31855.h>
 MAX31855 ThermocoupleA(MAXCS1);
+#endif
 
 // Current transformer - see ENERGY_MON_PIN in PIDKiln.h. One reader (Power_Loop task); checks in src/kiln (CurrentCheck).
 #ifdef ENERGY_MON_PIN
@@ -22,7 +74,7 @@ bool EMR_On=false;                        // safety contactor commanded ON
 volatile uint32_t Heater_cmd_changed_ms=0;// last change of (SSR_On && EMR_On) or either output - for the CT settle time
 
 // If you have second thermoucouple
-#ifdef MAXCS2
+#if defined(MAXCS2) && !defined(TC_CHIP_MAX31856)
 MAX31855 ThermocoupleB(MAXCS2);
 #endif
 
@@ -72,6 +124,62 @@ void print_bits(uint32_t raw){
 Serial.println();
 }
 
+
+#ifdef TC_CHIP_MAX31856
+// ThermocoupleA (kiln) temperature readout - MAX31856. Same error handling as the MAX31855 version below:
+// no chip / lost configuration -> immediate abort; thermocouple faults -> error-grace counter, stale kiln_temp kept.
+//
+void Update_TemperatureA(){
+  TcReading t=MAX31856_read(MAXCS1, TC_A_TYPE, "ThermocoupleA");
+
+  if(t.status==TC_NO_CHIP){
+    ABORT_Program(PR_ERR_MAX31A_NC);
+    return;
+  }
+  if(t.status==TC_FAULT){
+    if(!grace_on_error(TempA_errors,Prefs[PRF_ERROR_GRACE_COUNT].value.uint8)){
+      DBG dbgLog(LOG_ERR,"[ADDONS] ThermocoupleA had an error but we are still below grace threshold - continue. Error %d of %d\n",TempA_errors,Prefs[PRF_ERROR_GRACE_COUNT].value.uint8);
+    }else{
+      ABORT_Program(PR_ERR_MAX31A_INT_ERR);
+    }
+    return;
+  }
+
+  int_temp = (int_temp+t.cj_c)/2;
+  kiln_temp=(kiln_temp*0.9+t.tc_c*0.1);    // We try to make bigger hysteresis
+  grace_on_ok(TempA_errors);  // Lower errors count after proper readout
+
+  DBG dbgLog(LOG_DEBUG, "[ADDONS] Temperature sensor A readout: Internal temp = %.1f \t Last temp = %.1f \t Average kiln temp = %.1f\n", int_temp, t.tc_c, kiln_temp);
+}
+
+#ifdef MAXCS2
+// ThermocoupleB (housing) temperature readout - MAX31856
+//
+void Update_TemperatureB(){
+  TcReading t=MAX31856_read(MAXCS2, TC_B_TYPE, "ThermocoupleB");
+
+  if(t.status==TC_NO_CHIP){
+    ABORT_Program(PR_ERR_MAX31B_NC);
+    return;
+  }
+  if(t.status==TC_FAULT){
+    if(!grace_on_error(TempB_errors,Prefs[PRF_ERROR_GRACE_COUNT].value.uint8)){
+      DBG dbgLog(LOG_ERR,"[ADDONS] ThermocoupleB had an error but we are still below grace threshold - continue. Error %d of %d\n",TempB_errors,Prefs[PRF_ERROR_GRACE_COUNT].value.uint8);
+    }else{
+      ABORT_Program(PR_ERR_MAX31B_INT_ERR);
+    }
+    return;
+  }
+
+  int_temp = (int_temp+t.cj_c)/2;
+  case_temp=(case_temp*0.8+t.tc_c*0.2);    // We try to make bigger hysteresis
+  grace_on_ok(TempB_errors);  // Lower errors count after proper readout
+
+  DBG dbgLog(LOG_DEBUG,"[ADDONS] Temperature sensor B readout: Internal temp = %.1f \t Last temp = %.1f \t Average case temp = %.1f\n", int_temp, t.tc_c, case_temp);
+}
+#endif
+
+#else  // legacy MAX31855
 
 // ThermocoupleA temperature readout
 //
@@ -182,6 +290,9 @@ double case_tmp1;
 #endif
 
 
+#endif  // TC_CHIP_MAX31856
+
+
 // Measure heater current (CT), log energy and run the CT checks. Only called from Power_Loop - the one CT reader.
 //
 void Read_Energy_INPUT(){
@@ -285,9 +396,19 @@ void Setup_Addons(){
   pinMode(HEARTBEAT_PIN, OUTPUT);
 
   SSR_On=false;
+#ifdef TC_CHIP_MAX31856
+  ESP32_SPI->begin(HSPI_SCK, HSPI_MISO, HSPI_MOSI, -1);
+  MAX31856_setup(MAXCS1, TC_A_TYPE);
+  DBG dbgLog(LOG_INFO,"[ADDONS] MAX31856 ThermocoupleA: type %c, %d Hz rejection\n", TC_A_TYPE, TC_MAINS_HZ);
+#ifdef MAXCS2
+  MAX31856_setup(MAXCS2, TC_B_TYPE);
+  DBG dbgLog(LOG_INFO,"[ADDONS] MAX31856 ThermocoupleB: type %c\n", TC_B_TYPE);
+#endif
+#else
   ThermocoupleA.begin(ESP32_SPI);
 #ifdef MAXCS2
   ThermocoupleB.begin(ESP32_SPI);
+#endif
 #endif
 #ifdef ENERGY_MON_PIN
   pinMode(ENERGY_MON_PIN, INPUT);

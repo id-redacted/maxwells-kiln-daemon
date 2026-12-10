@@ -30,9 +30,24 @@ const int MAX_Prog_File_Size=10240;  // maximum file size (bytes) that can be up
 #define RELAY_MIN_PULSE_MS 1000
 //#define SSR2_RELAY_PIN 22   // if you want to use additional SSR for second heater, uncoment this
 
-// MAX31855 variables/defs
-#define MAXCS1  27    // for hardware SPI - HSPI (MOSI-13, MISO-12, CLK-14) - 1st device CS-27
-#define MAXCS2  15    // same SPI - 2nd device CS-15 (comment out if no second thermocouple)
+// Thermocouple converters on HSPI (MOSI-13, MISO-12, CLK-14). A = kiln, B = housing (optional).
+#define MAXCS1  27    // CS of thermocouple A (kiln)
+#define MAXCS2  15    // CS of thermocouple B (housing) - comment out if no second thermocouple
+#define HSPI_SCK  14
+#define HSPI_MISO 12  // strapping pin - see CLAUDE.md
+#define HSPI_MOSI 13
+
+// MAX31856 (default): thermocouple type set here, fault register, mains-frequency rejection, open-circuit detection.
+// Comment TC_CHIP_MAX31856 out for the legacy MAX31855 boards (type K only, fixed by the chip).
+#define TC_CHIP_MAX31856
+// Thermocouple TYPE - must match the probe. A wrong type gives a WRONG TEMPERATURE with no error: a type N probe read
+// as type K shows ~135 C too LOW at 1200 C, and the kiln overfires. Check the probe label/wire colours.
+// Compile-time on purpose: it can't be changed by a config file or the web page. Logged at boot and in every firing log.
+#define TC_A_TYPE 'K'   // kiln:    'K' or 'N' (or 'S'/'R' for platinum probes)
+#define TC_B_TYPE 'K'   // housing
+#define TC_MAINS_HZ 60  // 60 or 50 - the MAX31856 notch filter
+static_assert(tc_type_code(TC_A_TYPE)!=0xFF && tc_type_code(TC_B_TYPE)!=0xFF, "TC_A_TYPE / TC_B_TYPE must be a thermocouple type letter");
+static_assert(TC_MAINS_HZ==50 || TC_MAINS_HZ==60, "TC_MAINS_HZ must be 50 or 60");
 
 // Current transformer (CT clamp, e.g. SCT-013-030/-050, voltage output) on ONE heater leg, biased to mid-supply
 // (~1.65 V) by a divider + capacitor. Used for the welded-contactor / low-current checks and energy logging.
