@@ -75,6 +75,29 @@ bool RelayWindow::update(uint32_t now_ms, uint16_t window_ms, double pid_on_ms, 
 }
 
 
+bool Heartbeat::update(uint32_t now_ms, bool active, uint16_t half_period_ms){
+  if(!active){
+    running=false;
+    level=false;
+    return level;
+  }
+  if(!running){                             // program just became active
+    running=true;
+    level=true;
+    last_toggle_ms=last_update_ms=now_ms;
+    max_gap_ms=0;
+    return level;
+  }
+  if(now_ms-last_update_ms > max_gap_ms) max_gap_ms=now_ms-last_update_ms;
+  last_update_ms=now_ms;
+  if(now_ms-last_toggle_ms >= half_period_ms){
+    level=!level;
+    last_toggle_ms=now_ms;
+  }
+  return level;
+}
+
+
 uint8_t parse_program_line(const char *line, uint8_t len, uint16_t max_temp, uint16_t out[3]){
 uint32_t val[3]={0,0,0};
 uint8_t field=0,digits=0;

@@ -38,6 +38,20 @@ const int MAX_Prog_File_Size=10240;  // maximum file size (bytes) that can be up
 //#define ENERGY_MON_PIN 33       // if you don't use - comment out
 
 #define ALARM_PIN 26        // Pin goes high on abort
+
+// Heartbeat for the EXTERNAL hardware watchdog (retriggerable monostable / charge pump) whose relay is in series
+// with the safety contactor coil. Toggles at 10 Hz only while a program is active and the control loop is running;
+// LOW otherwise. GPIO25: free, output-capable, not a strapping pin. Needs a pull-down like the relay pins.
+#define HEARTBEAT_PIN 25
+#define HEARTBEAT_HALF_PERIOD_MS 50
+
+// BENCH TEST ONLY - never in firmware that drives a kiln. If defined, the control loop hangs (spins forever without
+// feeding anything) after a program has been active for this many seconds, to test the heartbeat watchdog and the
+// task watchdog: uncomment here (or add -DBENCH_TEST_HANG_AFTER_S=60 to build_flags) for a bench build.
+//#define BENCH_TEST_HANG_AFTER_S 60
+#ifdef BENCH_TEST_HANG_AFTER_S
+#warning "BENCH_TEST_HANG_AFTER_S is defined - this firmware deliberately hangs the control loop. Bench use only."
+#endif
 uint16_t ALARM_countdown=0; // countdown in seconds to stop alarm
 
 /*
@@ -63,6 +77,7 @@ double int_temp=20, kiln_temp=20, case_temp=20;
 double set_temp, pid_out;
 float temp_incr=0;
 RelayWindow HeaterWindow;   // time-proportioned heater output - see src/kiln/kiln_safety.h
+Heartbeat ControlHeartbeat; // external watchdog heartbeat - see src/kiln/kiln_safety.h
 #define PID_WINDOW_DIVIDER 1
 
 //Specify the links and initial tuning parameters

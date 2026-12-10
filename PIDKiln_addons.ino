@@ -248,6 +248,8 @@ void Setup_Outputs_Safe(){
 #endif
   pinMode(ALARM_PIN, OUTPUT);
   digitalWrite(ALARM_PIN, LOW);
+  pinMode(HEARTBEAT_PIN, OUTPUT);
+  digitalWrite(HEARTBEAT_PIN, LOW);
   SSR_On=false;
 }
 
@@ -260,6 +262,7 @@ void Setup_Addons(){
 #endif
 
   pinMode(ALARM_PIN, OUTPUT);
+  pinMode(HEARTBEAT_PIN, OUTPUT);
 
   SSR_On=false;
   ThermocoupleA.begin(ESP32_SPI);
