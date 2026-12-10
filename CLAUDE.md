@@ -47,6 +47,20 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
 - **App flash is 92% full** (about 1.21 of 1.25 MB). MQTT and similar work will need a bigger app partition, which means rethinking OTA and the SPIFFS split.
 - A known, benign warning: an IRAM section-attribute conflict on `onTimer`, caused by the auto-generated prototype. The function is still in IRAM.
 
+## Tests
+- `pio test -e native` runs host unit tests (Unity 2.6.1, `-Werror`) for the plain C++ core in `src/kiln/`, which has no Arduino, FreeRTOS or I/O.
+  CI runs them before the firmware build.
+- `src/kiln/kiln_types.h` holds the program state and error enums and `program_is_active()`. **Use `program_is_active()` for every
+  "heater may be on" check.**
+- `src/kiln/kiln_safety.{h,cpp}` holds `RunawayDetector`, `check_limits`, the thermocouple grace counter, `relay_window_update` and `parse_program_line`.
+  The .ino files read globals, prefs and `millis()`, call these functions, then log, abort and switch outputs based on the result.
+- **New safety logic goes into `src/kiln/` with tests first.** Keep hardware, globals and logging out of it.
+- The tests are characterisation tests: they pin current behaviour. "KNOWN BUG" tests document behaviour that a follow-up will fix.
+  When fixing one, change the expectation in the same commit as the code.
+- Not covered yet, because it is still tangled with globals, `time()`, PID and SPIFFS: the state transitions in START/END/ABORT
+  (including "both outputs OFF"), `Program_calculate_steps` (ramp and step timing, THRESHOLD entry and exit) and prefs parsing. Tests for these
+  should arrive with the command-queue refactor. On-target tests (pin states through reset, the TWDT firing) need a bench board.
+
 ## Hardware design (target)
 - ESP32-WROVER. Pins: SSR1 (control) GPIO19, EMR (safety) GPIO21, ALARM GPIO26; HSPI MOSI13/MISO12/CLK14;
   thermocouple CS 27 (A, kiln) / 15 (B, housing); encoder 34/35/32.
@@ -99,6 +113,14 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
 - `kiln_temp` is low-pass filtered (0.9/0.1 at 1 Hz, about 10 s time constant), which lags the real temperature.
 - A failed SPIFFS mount returns early from `setup()`. Outputs stay LOW, but the device appears dead with no error shown.
 - `disableCore0WDT()/disableCore1WDT()` after the TWDT reconfigure are redundant, and they may log "failed to remove IDLE task".
+
+- **Program-file parser bugs** (`parse_program_line` / `add_program_line`). Program files can be uploaded over the web, so these are reachable from the network:
+  - More than two `:` underflows the field index, which writes outside `prg[3]` on the stack (memory corruption).
+  - `Load_program` allows 15-char lines, but `add_program_line` `strcpy`s into `char p_line[15]`, a 1-byte stack overflow.
+  - Lines with fewer than three fields fill from the end: `1000:60` runs as temp 0, togo 1000 min, dwell 60.
+  - Fields longer than 9 digits overflow the `int` multiplier (undefined behaviour).
+- **`togo` = 0 in a program step** divides by zero in `Program_calculate_steps`. `temp_incr` becomes inf or NaN, so `set_temp` is inf for up to
+  about 10 s (heater 100%) until the dwell step sets the target. A NaN setpoint leaves the output off.
 
 ## Bench testing (required for each safety feature)
 Use LEDs or a lamp load on the relay-driver outputs, never the kiln. Scope or log-analyze the SSR1, EMR, ALARM and heartbeat pins.
