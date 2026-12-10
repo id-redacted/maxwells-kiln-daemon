@@ -8,6 +8,24 @@
 */
 #pragma once
 #include <stdint.h>
+#include "kiln_types.h"
+
+/*
+** Alarm latch. trip() on every abort and after an abnormal reset; the ALARM output follows `latched` and stays on
+** until a human acknowledges it (web "Acknowledge alarm", LCD "Ack alarm"). The first reason is kept (root cause).
+** While latched no program can be started.
+*/
+struct AlarmLatch {
+  bool latched = false;
+  uint8_t reason = 0;      // PROGRAM_ERROR_STATE of the first trip
+
+  void trip(uint8_t why);
+  void acknowledge();
+};
+
+// May a program be started? Not while one is active (pause/resume is separate), not without a loaded program
+// (PR_NONE), and not while the alarm is latched.
+bool start_allowed(PROGRAM_RUN_STATE state, bool alarm_latched);
 
 /*
 ** Thermal runaway / heating failure detection (Thermal_Runaway preference, minutes, 0 = disabled).

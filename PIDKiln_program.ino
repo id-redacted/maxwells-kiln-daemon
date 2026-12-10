@@ -304,7 +304,7 @@ void ABORT_Program(uint8_t error){
     END_Program();
     Program_run_state=PR_ABORTED;
     //Program_run_start=0;
-    START_Alarm();
+    START_Alarm(error);
   }
 }
 
@@ -427,7 +427,11 @@ static boolean is_it_dwell=false;
 //
 void START_Program(){
 
-  if(Program_run_state==PR_NONE || Program_run_state==PR_PAUSED) return; // check if program is ready (we can start also from ended,failed etc,) and not paused
+  // Needs a loaded program, not already active (pause/resume is separate) and no latched alarm (acknowledge first)
+  if(!start_allowed(Program_run_state, Alarm.latched)){
+    DBG dbgLog(LOG_INFO,"[PRG] Start refused - state:%d alarm latched:%d\n",(int)Program_run_state,(int)Alarm.latched);
+    return;
+  }
   
   DBG dbgLog(LOG_INFO,"[PRG] Starting new program!");
   Program_run_state=PR_RUNNING;
@@ -529,11 +533,8 @@ uint32_t now;
       // Update temperature readout
       Update_TemperatureA();
 
-      // Check if there is Alarm ON - if so, lower time and call STOP
-      if(ALARM_countdown>0){
-        if(ALARM_countdown<=1) STOP_Alarm();
-        ALARM_countdown--;
-      }
+      // Alarm output follows the latch (re-asserted every second; only ACK_Alarm() clears it)
+      digitalWrite(ALARM_PIN, Alarm.latched ? HIGH : LOW);
 
       // Do slow stuff every 10th second - cnt1=[0..9]
       //

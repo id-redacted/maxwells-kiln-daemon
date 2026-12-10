@@ -610,6 +610,8 @@ int params = request->params();
         END_Program();
       }else if(p->name().equalsIgnoreCase("prog_abort")){
         ABORT_Program(PR_ERR_USER_ABORT);
+      }else if(p->name().equalsIgnoreCase("alarm_ack")){
+        ACK_Alarm();
       }
     }
   }
@@ -634,6 +636,7 @@ struct tm timeinfo, *tmm;
       if(temp_incr==0) strcpy(str,"Dwell");
       else strcpy(str,"Running");
     }else strcpy(str,Prog_Run_Names[Program_run_state]);
+    if(Alarm.latched) return String(Program_run_step+1)+" of "+String(Program_run_size)+" - "+String(str)+" - ALARM (error "+String(Alarm.reason)+") - acknowledge to restart";
     return String(Program_run_step+1)+" of "+String(Program_run_size)+" - "+String(str);
   }
   else if(var=="CURR_TIME"){

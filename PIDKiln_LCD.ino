@@ -159,14 +159,15 @@ static int what=0;
   if(ctrl==2){
     switch(what){
       case 0:
-        START_Program();
+        if(Alarm.latched) ACK_Alarm();    // first press acknowledges the alarm, the next one starts
+        else START_Program();
         break;
       case 1:
         if(Program_run_state==PR_PAUSED) RESUME_Program();
         else PAUSE_Program();
         break;
       case 3:
-        END_Program();
+        if(program_is_active(Program_run_state)) END_Program();   // was unconditional: turned ABORTED/READY into ENDED
         break;
       case 4:
         ABORT_Program(PR_ERR_USER_ABORT);
@@ -187,7 +188,8 @@ static int what=0;
   chw=u8g2.getMaxCharWidth();
 
   y=SCREEN_H-chh;
-  sprintf(msg,"Start");
+  if(Alarm.latched) sprintf(msg,"Ack!");
+  else sprintf(msg,"Start");
   DrawMenuEl(msg,y,3,1,(what==0));
   if(Program_run_state==PR_PAUSED) sprintf(msg,"Resume");
   else sprintf(msg,"Pause");
@@ -393,7 +395,8 @@ char sname[40];
     u8g2.setFont(FONT8);
     u8g2.drawStr(25,30,sname);
     u8g2.setFont(FONT7);
-    sprintf(sname,"please load program");
+    if(Alarm.latched) sprintf(sname,"ALARM %d - press=ack",(int)Alarm.reason);
+    else sprintf(sname,"please load program");
     u8g2.drawStr(8,45,sname);
     u8g2.drawFrame(0,0,SCREEN_W,SCREEN_H);
     u8g2.sendBuffer();

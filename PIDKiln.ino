@@ -133,6 +133,7 @@ void setup() {
   esp_reset_reason_t rst=esp_reset_reason();
   if(rst==ESP_RST_TASK_WDT || rst==ESP_RST_INT_WDT || rst==ESP_RST_WDT || rst==ESP_RST_PANIC || rst==ESP_RST_BROWNOUT){
     DBG dbgLog(LOG_ERR,"[MAIN] !!! Abnormal reset (reason %d) - any running program was stopped, heater outputs are OFF\n",(int)rst);
+    START_Alarm(PR_ERR_ABNORMAL_RESET);   // a firing may have been cut short - a human has to look and acknowledge
   }
 
   // Initialize SPIFFS

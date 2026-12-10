@@ -219,18 +219,21 @@ void Power_Loop(void * parameter){
 }
 
 
-// Stops Alarm
+// Latch the alarm (ALARM_PIN HIGH) until a human acknowledges it. Blocks starting a program while latched.
 //
-void STOP_Alarm(){
-  ALARM_countdown=0;
-  digitalWrite(ALARM_PIN, LOW);
-}
-// Start Alarm
-//
-void START_Alarm(){
-  if(!Prefs[PRF_ALARM_TIMEOUT].value.uint16) return;
-  ALARM_countdown=Prefs[PRF_ALARM_TIMEOUT].value.uint16;
+void START_Alarm(uint8_t reason){
+  Alarm.trip(reason);
   digitalWrite(ALARM_PIN, HIGH);
+  DBG dbgLog(LOG_ERR,"[ADDONS] !!! Alarm latched (error %d) - acknowledge on web page or LCD\n",(int)Alarm.reason);
+}
+
+// Human acknowledged the alarm (web "Acknowledge alarm" / LCD "Ack!")
+//
+void ACK_Alarm(){
+  if(!Alarm.latched) return;
+  DBG dbgLog(LOG_INFO,"[ADDONS] Alarm (error %d) acknowledged\n",(int)Alarm.reason);
+  Alarm.acknowledge();
+  digitalWrite(ALARM_PIN, LOW);
 }
 
 
