@@ -24,6 +24,10 @@ const int MAX_Prog_File_Size=10240;  // maximum file size (bytes) that can be up
 
 #define EMR_RELAY_PIN 21
 #define SSR1_RELAY_PIN 19
+// Shortest ON or OFF period of the heater output (ms). A mechanical contactor needs ~20-50 ms to pull in and should
+// not be pulsed for a few ms (chatter, arcing). PID outputs below this give no pulse; OFF gaps below it are skipped.
+// Set 0 only if SSR1 drives an SSR directly.
+#define RELAY_MIN_PULSE_MS 1000
 //#define SSR2_RELAY_PIN 22   // if you want to use additional SSR for second heater, uncoment this
 
 // MAX31855 variables/defs
@@ -58,7 +62,7 @@ uint16_t ALARM_countdown=0; // countdown in seconds to stop alarm
 double int_temp=20, kiln_temp=20, case_temp=20;
 double set_temp, pid_out;
 float temp_incr=0;
-uint32_t windowStartTime;
+RelayWindow HeaterWindow;   // time-proportioned heater output - see src/kiln/kiln_safety.h
 #define PID_WINDOW_DIVIDER 1
 
 //Specify the links and initial tuning parameters

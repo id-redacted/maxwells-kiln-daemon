@@ -440,7 +440,7 @@ void START_Program(){
   KilnPID.SetTunings(Prefs[PRF_PID_KP].value.vfloat,Prefs[PRF_PID_KI].value.vfloat,Prefs[PRF_PID_KD].value.vfloat,Prefs[PRF_PID_POE].value.uint8); // set actual PID parameters
   Program_run_start=time(NULL);
   Program_calculate_steps(true);
-  windowStartTime=millis();
+  HeaterWindow.begin(millis());
 
   //tell the PID to range between 0 and the full window size/PID_WINDOW_DIVIDER. It's divided by 100 (default value of PID_WINDOW_DIVIDER) to have minimal window size faster above 1/25s - so SSR will be able to switch (zero switch)
   KilnPID.SetOutputLimits(0, Prefs[PRF_PID_WINDOW].value.uint16/PID_WINDOW_DIVIDER);
@@ -549,7 +549,7 @@ uint32_t now;
         }else if(cnt1==9){
           cnt1=0;
           if(LCD_Main==MAIN_VIEW2 && (Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED)) LCD_display_mainv2();
-          DBG dbgLog(LOG_INFO,"[PRG] Pid_out RAW:%.2f Pid_out:%.2f Now-window:%d WindowSize:%d Prg_state:%d\n",pid_out,pid_out*PID_WINDOW_DIVIDER,(now - windowStartTime), Prefs[PRF_PID_WINDOW].value.uint16, (byte)Program_run_state);
+          DBG dbgLog(LOG_INFO,"[PRG] Pid_out RAW:%.2f Pid_out:%.2f Now-window:%d WindowSize:%d Prg_state:%d\n",pid_out,pid_out*PID_WINDOW_DIVIDER,(now - HeaterWindow.start_ms), Prefs[PRF_PID_WINDOW].value.uint16, (byte)Program_run_state);
         }
        }
     }
@@ -558,7 +558,7 @@ uint32_t now;
     if(program_is_active(Program_run_state)){
       KilnPID.Compute();
 
-      if (relay_window_update(now, windowStartTime, Prefs[PRF_PID_WINDOW].value.uint16, pid_out*PID_WINDOW_DIVIDER)) Enable_SSR();
+      if (HeaterWindow.update(now, Prefs[PRF_PID_WINDOW].value.uint16, pid_out*PID_WINDOW_DIVIDER, RELAY_MIN_PULSE_MS)) Enable_SSR();
       else Disable_SSR();
     }
     //yield();

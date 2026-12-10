@@ -190,61 +190,123 @@ void test_grace_one_error_per_two_good_reads_still_aborts_if_burst(){
 }
 
 /*
-** Relay window (time-proportioned output)
+** Relay window (time-proportioned output) with per-window latch and minimum contactor pulse
 */
+static const uint16_t W=30000, M=1000;
+
+void test_on_time_clamping(){
+  TEST_ASSERT_EQUAL_UINT32(0,     relay_on_time(0,     W, M));
+  TEST_ASSERT_EQUAL_UINT32(0,     relay_on_time(999,   W, M));   // too short for a contactor -> off all window
+  TEST_ASSERT_EQUAL_UINT32(1000,  relay_on_time(1000,  W, M));
+  TEST_ASSERT_EQUAL_UINT32(15000, relay_on_time(15000, W, M));
+  TEST_ASSERT_EQUAL_UINT32(29000, relay_on_time(29000, W, M));   // 1000 ms OFF gap is still allowed
+  TEST_ASSERT_EQUAL_UINT32(W+1,   relay_on_time(29001, W, M));   // OFF gap too short -> on all window
+  TEST_ASSERT_EQUAL_UINT32(W+1,   relay_on_time(W,     W, M));
+  TEST_ASSERT_EQUAL_UINT32(W+1,   relay_on_time(99999, W, M));
+}
+
+void test_on_time_invalid_pid_output_is_off(){
+  TEST_ASSERT_EQUAL_UINT32(0, relay_on_time(-5, W, M));
+  TEST_ASSERT_EQUAL_UINT32(0, relay_on_time(0.0/0.0, W, M));     // NaN (e.g. NaN setpoint) -> off
+}
+
+void test_on_time_without_min_pulse(){
+  TEST_ASSERT_EQUAL_UINT32(0,   relay_on_time(0, W, 0));
+  TEST_ASSERT_EQUAL_UINT32(1,   relay_on_time(1, W, 0));
+  TEST_ASSERT_EQUAL_UINT32(W+1, relay_on_time(W, W, 0));
+}
+
 void test_window_zero_output_is_always_off(){
-  uint32_t ws=1000;
-  for(uint32_t t=1000; t<1000+3*20000; t+=250)
-    TEST_ASSERT_FALSE(relay_window_update(t, ws, 20000, 0));
+  RelayWindow r; r.begin(1000);
+  for(uint32_t t=1000; t<1000+3*W; t+=250)
+    TEST_ASSERT_FALSE(r.update(t, W, 0, M));
+}
+
+void test_window_below_min_pulse_never_switches(){
+  RelayWindow r; r.begin(0);
+  for(uint32_t t=0; t<5*W; t+=100)
+    TEST_ASSERT_FALSE(r.update(t, W, 500, M));
 }
 
 void test_window_half_duty(){
-  uint32_t ws=1000;
-  TEST_ASSERT_TRUE (relay_window_update(1000,       ws, 20000, 10000));
-  TEST_ASSERT_TRUE (relay_window_update(1000+9999,  ws, 20000, 10000));
-  TEST_ASSERT_FALSE(relay_window_update(1000+10000, ws, 20000, 10000));
-  TEST_ASSERT_FALSE(relay_window_update(1000+19999, ws, 20000, 10000));
-  TEST_ASSERT_EQUAL_UINT32(1000, ws);
+  RelayWindow r; r.begin(1000);
+  TEST_ASSERT_TRUE (r.update(1000,       W, 15000, M));
+  TEST_ASSERT_TRUE (r.update(1000+14999, W, 15000, M));
+  TEST_ASSERT_FALSE(r.update(1000+15000, W, 15000, M));
+  TEST_ASSERT_FALSE(r.update(1000+W,     W, 15000, M));
+  TEST_ASSERT_TRUE (r.update(1000+W+1,   W, 15000, M));          // next window
+  TEST_ASSERT_EQUAL_UINT32(1000+W, r.start_ms);
 }
 
-void test_window_full_duty_on_through_window(){
-  uint32_t ws=0;
-  for(uint32_t t=1; t<20000; t+=100)
-    TEST_ASSERT_TRUE(relay_window_update(t, ws, 20000, 20000));
+void test_window_on_time_latched_for_whole_window(){
+  // PID output moves every 100 ms; the contactor must not follow it inside a window
+  RelayWindow r; r.begin(0);
+  TEST_ASSERT_TRUE (r.update(0,     W, 10000, M));
+  TEST_ASSERT_TRUE (r.update(5000,  W, 0,     M));               // output dropped - still ON (latched)
+  TEST_ASSERT_FALSE(r.update(10000, W, W,     M));               // output jumped - stays OFF (no 2nd pulse)
+  TEST_ASSERT_FALSE(r.update(W,     W, W,     M));
+  TEST_ASSERT_TRUE (r.update(W+1,   W, W,     M));               // new window picks up the new output
 }
 
-void test_window_advances_by_one_window(){
-  uint32_t ws=1000;
-  TEST_ASSERT_FALSE(relay_window_update(1000+20000, ws, 20000, 5000));  // elapsed == window: not shifted yet
-  TEST_ASSERT_EQUAL_UINT32(1000, ws);
-  TEST_ASSERT_TRUE(relay_window_update(1000+20001, ws, 20000, 5000));   // shifted, new window starts ON
-  TEST_ASSERT_EQUAL_UINT32(21000, ws);
+void test_window_full_duty_has_no_gap_at_boundaries(){
+  RelayWindow r; r.begin(0);
+  for(uint32_t t=0; t<=3*W+5; t++)
+    TEST_ASSERT_TRUE(r.update(t, W, W, M));
 }
 
-void test_window_after_stall_is_off_until_caught_up(){
-  // Control loop stalled for ~3 windows: the window only advances one step per call and the
-  // output stays OFF (fail-safe) until it has caught up.
-  uint32_t ws=0;
-  const uint32_t t=3*20000+5000;
-  TEST_ASSERT_FALSE(relay_window_update(t, ws, 20000, 19000));
-  TEST_ASSERT_EQUAL_UINT32(20000, ws);
-  TEST_ASSERT_FALSE(relay_window_update(t, ws, 20000, 19000));
-  TEST_ASSERT_EQUAL_UINT32(40000, ws);
-  TEST_ASSERT_TRUE (relay_window_update(t, ws, 20000, 19000));     // caught up: 5000ms into the window
-  TEST_ASSERT_EQUAL_UINT32(60000, ws);
+void test_window_noisy_pid_at_most_one_pulse_per_window_and_min_lengths(){
+  // Pseudo-random PID output every 10 ms (loop rate). Check: <=1 rising edge per window, every ON and every
+  // OFF run (except the first/last partial ones) lasts >= M.
+  RelayWindow r; r.begin(0);
+  uint32_t seed=12345;
+  bool prev=false; uint32_t run_start=0; int edges_in_window=0; uint32_t win=0; int runs=0;
+  for(uint32_t t=0; t<20*W; t+=10){
+    seed=seed*1103515245u+12345u;
+    double pid=(double)((seed>>8)%(W+4000)) - 2000.0;            // -2000 .. W+2000
+    bool on=r.update(t, W, pid, M);
+    if(r.start_ms!=win){ win=r.start_ms; edges_in_window=0; }
+    if(on!=prev){
+      if(runs>0) TEST_ASSERT_GREATER_OR_EQUAL_UINT32(M, t-run_start);
+      runs++;
+      run_start=t;
+      if(on) TEST_ASSERT_LESS_OR_EQUAL_INT(1, ++edges_in_window);
+      prev=on;
+    }
+  }
+  TEST_ASSERT_GREATER_THAN_INT(10, runs);                         // the test actually exercised switching
+}
+
+void test_window_first_window_latched_at_first_update(){
+  RelayWindow r; r.begin(0);
+  TEST_ASSERT_FALSE(r.update(0,    W, 0, M));
+  TEST_ASSERT_FALSE(r.update(1000, W, W, M));
+}
+
+void test_window_after_stall_catches_up_one_window_per_call(){
+  // Control loop stalled for >2 windows (the task watchdog resets at 10 s, so this is defensive):
+  // the window advances one step per call, re-latching each time.
+  RelayWindow r; r.begin(0);
+  r.update(0, W, 19000, M);
+  const uint32_t t=2*W+5000;
+  TEST_ASSERT_FALSE(r.update(t, W, 19000, M));                    // window 2 of 3 - elapsed 35000
+  TEST_ASSERT_EQUAL_UINT32(W, r.start_ms);
+  TEST_ASSERT_TRUE (r.update(t, W, 19000, M));                    // caught up: 5000 ms into the window
+  TEST_ASSERT_EQUAL_UINT32(2*W, r.start_ms);
 }
 
 void test_window_survives_millis_wrap(){
-  uint32_t ws=0xFFFFFFFFUL-5000;
-  TEST_ASSERT_TRUE (relay_window_update(ws+4000,  ws, 30000, 15000));
-  TEST_ASSERT_TRUE (relay_window_update(ws+14999, ws, 30000, 15000));   // past the wrap
-  TEST_ASSERT_FALSE(relay_window_update(ws+15000, ws, 30000, 15000));
+  const uint32_t t0=0xFFFFFFFFUL-5000;
+  RelayWindow r; r.begin(t0);
+  TEST_ASSERT_TRUE (r.update(t0+4000,  W, 15000, M));
+  TEST_ASSERT_TRUE (r.update(t0+14999, W, 15000, M));             // past the wrap
+  TEST_ASSERT_FALSE(r.update(t0+15000, W, 15000, M));
 }
 
 void test_window_max_uint16_window(){
-  uint32_t ws=0;
-  TEST_ASSERT_TRUE (relay_window_update(60000, ws, 65535, 65535));
-  TEST_ASSERT_FALSE(relay_window_update(60000, ws, 65535, 30000));
+  RelayWindow r; r.begin(0);
+  TEST_ASSERT_TRUE (r.update(60000, 65535, 65535, M));
+  RelayWindow r2; r2.begin(0);
+  TEST_ASSERT_FALSE(r2.update(60000, 65535, 30000, M));
 }
 
 /*
@@ -387,11 +449,17 @@ int main(int, char **){
   RUN_TEST(test_grace_alternating_errors_never_abort);
   RUN_TEST(test_grace_one_error_per_two_good_reads_still_aborts_if_burst);
 
+  RUN_TEST(test_on_time_clamping);
+  RUN_TEST(test_on_time_invalid_pid_output_is_off);
+  RUN_TEST(test_on_time_without_min_pulse);
   RUN_TEST(test_window_zero_output_is_always_off);
+  RUN_TEST(test_window_below_min_pulse_never_switches);
   RUN_TEST(test_window_half_duty);
-  RUN_TEST(test_window_full_duty_on_through_window);
-  RUN_TEST(test_window_advances_by_one_window);
-  RUN_TEST(test_window_after_stall_is_off_until_caught_up);
+  RUN_TEST(test_window_on_time_latched_for_whole_window);
+  RUN_TEST(test_window_full_duty_has_no_gap_at_boundaries);
+  RUN_TEST(test_window_noisy_pid_at_most_one_pulse_per_window_and_min_lengths);
+  RUN_TEST(test_window_first_window_latched_at_first_update);
+  RUN_TEST(test_window_after_stall_catches_up_one_window_per_call);
   RUN_TEST(test_window_survives_millis_wrap);
   RUN_TEST(test_window_max_uint16_window);
 
