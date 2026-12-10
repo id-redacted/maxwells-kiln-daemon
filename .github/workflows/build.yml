@@ -29,6 +29,9 @@ jobs:
       - name: Install PlatformIO (pinned)
         run: pip install platformio==6.2.0
 
+      - name: Unit tests (host)
+        run: pio test -e native
+
       - name: Build firmware
         run: pio run -e wrover
 
