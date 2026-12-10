@@ -37,11 +37,15 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
 **Active (heater may be on) = RUNNING, PAUSED, THRESHOLD.** Any check of "is a program active" must include all three.
 
 ## Build
-- Status: **`safety-fixes` has never been compiled.** Making it build reproducibly is task 2 (below).
-- Target: ESP32 Arduino core 3.x, ESP32-WROVER (PSRAM). Libraries: ESPAsyncWebServer + AsyncTCP, PID_v1, U8g2, Syslog
-  (arcao), EmonLib, and Saur0o0n's MAX31855 fork (second HW SPI). Pin every version.
-- ESPAsyncWebServer must have `TEMPLATE_PLACEHOLDER '~'` (WebResponseImpl.h). Do this with a build script or a vendored, patched copy, never by hand.
-- Build AsyncTCP with `-DCONFIG_ASYNC_TCP_RUNNING_CORE=0`, so the network stays on core 0 and the control loop has core 1.
+- PlatformIO, fully pinned in `platformio.ini`: pioarduino platform 55.03.313 = Arduino-ESP32 core 3.3.13 (IDF 5.5.6),
+  board `esp-wrover-kit`, `default.csv` partitions (OTA, 1.25 MB app), SPIFFS. Libraries: ESP32Async AsyncTCP 3.6.1 and
+  ESPAsyncWebServer 3.12.1, PID 1.2.1, U8g2 2.36.18, Syslog 2.0.0, EmonLib 1.1.0, Saur0o0n/MAX31855 @ acba885.
+- `pio run` builds the firmware and `pio run -t buildfs` builds the SPIFFS image. CI (`.github/workflows/build.yml`) runs both on every push, using PlatformIO 6.2.0.
+- `src_dir = .` keeps the sketch in the root for Arduino IDE compatibility. `build_src_filter` only takes the merged `*.ino.cpp`.
+- Global flags: `TEMPLATE_PLACEHOLDER=126` ('~', since a quoted char doesn't survive PIO's escaping) and `CONFIG_ASYNC_TCP_RUNNING_CORE=0`.
+  The `static_assert` in PIDKiln_http.ino catches a library built without the placeholder flag. Never re-add a sketch-level `#define`, because that hides the mistake.
+- **App flash is 92% full** (about 1.21 of 1.25 MB). MQTT and similar work will need a bigger app partition, which means rethinking OTA and the SPIFFS split.
+- A known, benign warning: an IRAM section-attribute conflict on `onTimer`, caused by the auto-generated prototype. The function is still in IRAM.
 
 ## Hardware design (target)
 - ESP32-WROVER. Pins: SSR1 (control) GPIO19, EMR (safety) GPIO21, ALARM GPIO26; HSPI MOSI13/MISO12/CLK14;
@@ -72,8 +76,8 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
 
 ## Task list
 1. ~~Clone, check out `safety-fixes`, write CLAUDE.md.~~
-2. Reproducible build: PlatformIO (keep Arduino IDE compatible if practical), pinned core 3.x and libraries, automated
-   `~` placeholder patch, AsyncTCP core 0, GitHub Actions compile on every push. Fix compile errors in `safety-fixes`.
+2. ~~Reproducible build: PlatformIO (keep Arduino IDE compatible if practical), pinned core 3.x and libraries, automated
+   `~` placeholder patch, AsyncTCP core 0, GitHub Actions compile on every push. Fix compile errors in `safety-fixes`.~~
 3. Contactor defaults: `PID_Window` 20000–30000 ms (pref is uint16, max 65535), `MAX_Temperature` ~1260 °C (upstream 1350 is only the
    MAX31855 limit), a sensible `Thermal_Runaway` value with guidance in pidkiln.conf.
 4. Remaining safety work, one PR each:
