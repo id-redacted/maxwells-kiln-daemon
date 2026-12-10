@@ -1,0 +1,47 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.platformio
+            .pio/libdeps
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+
+      - name: Install PlatformIO (pinned)
+        run: pip install platformio==6.2.0
+
+      - name: Build firmware
+        run: pio run -e wrover
+
+      - name: Build SPIFFS image
+        run: pio run -e wrover -t buildfs
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ github.sha }}
+          path: |
+            .pio/build/wrover/firmware.bin
+            .pio/build/wrover/firmware.factory.bin
+            .pio/build/wrover/spiffs.bin
+            .pio/build/wrover/firmware.elf
+          retention-days: 30
