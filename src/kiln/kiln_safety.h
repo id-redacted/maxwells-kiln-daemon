@@ -107,6 +107,44 @@ struct Heartbeat {
 };
 
 /*
+** Current transformer (CT clamp on one heater leg).
+** RmsAccumulator: RMS of the AC part of a sampled signal (mean removed, so the ADC bias doesn't matter).
+** Feed it whole mains cycles of samples.
+*/
+struct RmsAccumulator {
+  uint32_t n = 0;
+  double sum = 0, sumsq = 0;
+
+  void add(double x){ n++; sum+=x; sumsq+=x*x; }
+  void reset(){ n=0; sum=sumsq=0; }
+  double rms() const;
+};
+
+/*
+** CurrentCheck: compares measured heater current with what the outputs command.
+**   heater_cmd_on   = control (SSR1) AND safety (EMR) outputs are both ON
+**   ms_since_change = time between the last change of that command and the START of this measurement window;
+**                     readings closer than settle_ms to a change are ignored (contactor travel, window overlap).
+** CT_CURRENT_WHEN_OFF: more than off_max_a while commanded OFF, for `confirm` settled readings in a row
+**   (welded/stuck contactor, wiring fault). ON readings in between don't reset it, so a welded control contactor is
+**   still caught when its OFF periods are short. Reported on every reading while it persists. Cannot be disabled.
+** CT_LOW_CURRENT_WHEN_ON: less than on_min_a while commanded ON for `confirm` settled readings (failed element,
+**   contactor not closing, blown fuse). A warning - reported once per episode. on_min_a = 0 disables it.
+*/
+#define CT_OK                  0
+#define CT_CURRENT_WHEN_OFF    1
+#define CT_LOW_CURRENT_WHEN_ON 2
+
+struct CurrentCheck {
+  uint8_t off_count = 0;
+  uint8_t low_count = 0;
+  bool low_reported = false;
+
+  uint8_t update(double irms_a, bool heater_cmd_on, uint32_t ms_since_change,
+                 double off_max_a, double on_min_a, uint32_t settle_ms, uint8_t confirm);
+};
+
+/*
 ** Program file line "temp:togo:dwell" (degrees C : minutes : minutes).
 ** Exactly three non-empty fields of 1-5 digits, each <= 65535, temp <= max_temp. Reads exactly `len` bytes (no NUL
 ** needed). On failure out[] is all zero. Result codes are shown to the user (web upload page / LCD "Error: n"):

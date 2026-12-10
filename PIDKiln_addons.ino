@@ -8,16 +8,18 @@
 SPIClass *ESP32_SPI = new SPIClass(HSPI);
 MAX31855 ThermocoupleA(MAXCS1);
 
-// If we have defines power meter pins
+// Current transformer - see ENERGY_MON_PIN in PIDKiln.h. One reader (Power_Loop task); checks in src/kiln (CurrentCheck).
 #ifdef ENERGY_MON_PIN
-#include <EmonLib.h>
-#define ENERGY_MON_AMPS 30        // how many amps produces 1V on your meter (usualy with voltage output meters it's their max value).
-#define EMERGY_MON_VOLTAGE 230    // what is your mains voltage
-#define ENERGY_IGNORE_VALUE 0.4   // if measured current is below this - ignore it (it's just noise)
-EnergyMonitor emon1;
+#define ENERGY_IGNORE_VALUE 0.4   // A - below this counts as 0 for energy logging (noise)
+volatile float CT_Irms=0;                 // last measured heater current (A)
+volatile uint8_t CT_Fault=CT_OK;          // set by Power_Loop, handled (abort/alarm) in Program_Loop
+uint16_t CT_Low_Warnings=0;               // low-current-while-ON warnings in the current program
+static CurrentCheck CT_Check;
 #endif
 uint16_t Energy_Wattage=0;        // keeping present power consumtion in Watts
-double Energy_Usage=0;            // total energy used (Watt/time)
+double Energy_Usage=0;            // total energy used (Wh)
+bool EMR_On=false;                        // safety contactor commanded ON
+volatile uint32_t Heater_cmd_changed_ms=0;// last change of (SSR_On && EMR_On) or either output - for the CT settle time
 
 // If you have second thermoucouple
 #ifdef MAXCS2
@@ -35,6 +37,7 @@ void Enable_SSR(){
     digitalWrite(SSR2_RELAY_PIN, HIGH);
 #endif
     SSR_On=true;
+    Heater_cmd_changed_ms=millis();
   }
 }
 
@@ -45,15 +48,18 @@ void Disable_SSR(){
     digitalWrite(SSR2_RELAY_PIN, LOW);
 #endif
     SSR_On=false;
+    Heater_cmd_changed_ms=millis();
   }
 }
 
 void Enable_EMR(){
   digitalWrite(EMR_RELAY_PIN, HIGH);
+  if(!EMR_On){ EMR_On=true; Heater_cmd_changed_ms=millis(); }
 }
 
 void Disable_EMR(){
   digitalWrite(EMR_RELAY_PIN, LOW);
+  if(EMR_On){ EMR_On=false; Heater_cmd_changed_ms=millis(); }
 }
 
 void print_bits(uint32_t raw){
@@ -176,45 +182,55 @@ double case_tmp1;
 #endif
 
 
-// Measure current power usage - to be expanded
+// Measure heater current (CT), log energy and run the CT checks. Only called from Power_Loop - the one CT reader.
 //
 void Read_Energy_INPUT(){
-double Irms;
-static uint8_t cnt=0;
-static uint32_t last=0;
-
 #ifdef ENERGY_MON_PIN
-  Irms = emon1.calcIrms(512);  // Calculate Irms only; 512 = number of samples (internaly ESP does 8 samples per measurement)
-  if(Irms<ENERGY_IGNORE_VALUE){
-    Energy_Wattage=0;
-    return;   // In my case everything below 0,3A is just noise. Comparing to 10-30A we are going to use we can ignore it. Final readout is correct.  
-  }
-  Energy_Wattage=(uint16_t)(Energy_Wattage+Irms*EMERGY_MON_VOLTAGE)/2;  // just some small hysteresis
-  if(last){
-    uint16_t ttime;
-    ttime=millis()-last;
-    Energy_Usage+=(double)(Energy_Wattage*ttime)/3600000;  // W/h - 60*60*1000 (miliseconds)
-  }
+RmsAccumulator acc;
+static uint32_t last=0;
+static uint8_t cnt=0;
+
+  // Snapshot the command before and after sampling: a switch during the window makes the reading ambiguous
+  bool cmd=SSR_On && EMR_On;
+  uint32_t changed=Heater_cmd_changed_ms;
+  uint32_t start=millis();
+  uint32_t t0=micros();
+  while(micros()-t0 < 2*1000000UL/MAINS_HZ) acc.add(analogReadMilliVolts(ENERGY_MON_PIN));   // 2 whole mains cycles
+  float irms=acc.rms()/1000.0*CT_AMPS_PER_VOLT;
+  CT_Irms=irms;
+
+  // Energy logging
+  Energy_Wattage=(irms<ENERGY_IGNORE_VALUE) ? 0 : (uint16_t)(irms*MAINS_VOLTAGE);
+  if(last) Energy_Usage+=(double)Energy_Wattage*(millis()-last)/3600000.0;   // Wh
   last=millis();
 
   if(cnt++>20){
-    DBG dbgLog(LOG_DEBUG,"[ADDONS] VCC is set:%d ; RAW Power: %.1fW, Raw current: %.2fA, Power global:%d W/h:%.6f\n",emon1.readVcc(),Irms*EMERGY_MON_VOLTAGE,Irms,Energy_Wattage,Energy_Usage);
+    DBG dbgLog(LOG_DEBUG,"[ADDONS] CT: %.2f A (%u samples), heater cmd:%d, %u W, %.1f Wh\n",irms,(unsigned)acc.n,(int)cmd,Energy_Wattage,Energy_Usage);
     cnt=0;
   }
 
-#else
-  return;
+  if(cmd!=(SSR_On && EMR_On) || changed!=Heater_cmd_changed_ms) return;   // switched during the window - skip the checks
+  switch(CT_Check.update(irms,cmd,start-changed,CT_OFF_MAX_A,Prefs[PRF_CT_ON_MIN].value.vfloat,CT_SETTLE_MS,CT_CONFIRM)){
+    case CT_CURRENT_WHEN_OFF:
+      CT_Fault=CT_CURRENT_WHEN_OFF;   // Program_Loop aborts / raises the alarm
+      break;
+    case CT_LOW_CURRENT_WHEN_ON:
+      CT_Low_Warnings++;
+      DBG dbgLog(LOG_ERR,"[ADDONS] !!! WARNING: heater current %.1f A while ON (expected >= %.1f A) - failed element, contactor not closing or blown fuse?\n",irms,Prefs[PRF_CT_ON_MIN].value.vfloat);
+      break;
+    default:
+      break;
+  }
 #endif
-
 }
 
 
-// Power metter loop - read energy consumption
+// Current transformer reader task (the only reader of the CT)
 //
 void Power_Loop(void * parameter){
   for(;;){
-    Read_Energy_INPUT();  // current redout takes around 3-5ms - so we will do it 10 times a second.
-    vTaskDelay( 100 / portTICK_PERIOD_MS );
+    Read_Energy_INPUT();  // samples for 2 mains cycles (~33 ms at 60 Hz)
+    vTaskDelay( CT_PERIOD_MS / portTICK_PERIOD_MS );
   }
 }
 
@@ -254,6 +270,7 @@ void Setup_Outputs_Safe(){
   pinMode(HEARTBEAT_PIN, OUTPUT);
   digitalWrite(HEARTBEAT_PIN, LOW);
   SSR_On=false;
+  EMR_On=false;
 }
 
 
@@ -273,7 +290,8 @@ void Setup_Addons(){
   ThermocoupleB.begin(ESP32_SPI);
 #endif
 #ifdef ENERGY_MON_PIN
-  emon1.current(ENERGY_MON_PIN, ENERGY_MON_AMPS);
+  pinMode(ENERGY_MON_PIN, INPUT);
+  analogSetPinAttenuation(ENERGY_MON_PIN, ADC_11db);   // 0-~3.1 V
   xTaskCreatePinnedToCore(
               Power_Loop,      /* Task function. */
               "Power_metter",  /* String with name of task. */

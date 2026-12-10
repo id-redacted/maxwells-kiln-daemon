@@ -100,7 +100,10 @@ char str[33];
       LOGFile.printf("Program ended at: %s\n", str);
     }
     LOGFile.printf("End temperature: %.1fC\n",kiln_temp);
-    if(Energy_Wattage) LOGFile.printf("Used power: %.1f W/h\n",Energy_Wattage);
+    if(Energy_Usage>0) LOGFile.printf("Used energy: %.1f Wh\n",Energy_Usage);   // was: printed the uint16 Energy_Wattage with %.1f
+#ifdef ENERGY_MON_PIN
+    if(CT_Low_Warnings) LOGFile.printf("!!! Low heater current warnings: %u (below %.1f A while ON) - check elements\n",(unsigned)CT_Low_Warnings,Prefs[PRF_CT_ON_MIN].value.vfloat);
+#endif
     if(Program_error){
       LOGFile.printf("Program aborted with error: %d\n",Program_error);
     }

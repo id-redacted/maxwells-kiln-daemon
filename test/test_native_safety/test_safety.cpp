@@ -414,6 +414,111 @@ void test_heartbeat_survives_millis_wrap(){
 }
 
 /*
+** Current transformer (CT): RMS and welded-contactor / low-current checks
+*/
+#include <math.h>
+static double sine_rms(double amp, double dc, double hz, double ms, double fs_hz){
+  RmsAccumulator r;
+  for(double t=0; t<ms/1000.0; t+=1.0/fs_hz) r.add(dc + amp*sin(2*M_PI*hz*t));
+  return r.rms();
+}
+
+void test_rms_of_sine_removes_dc_bias(){
+  // 2 full 60 Hz cycles, ADC bias at 1650 mV, 1000 mV peak -> 707 mV RMS
+  TEST_ASSERT_DOUBLE_WITHIN(5, 707.1, sine_rms(1000, 1650, 60, 1000.0*2/60, 30000));
+  TEST_ASSERT_DOUBLE_WITHIN(5, 707.1, sine_rms(1000, 0,    50, 40, 30000));       // 2 cycles at 50 Hz
+}
+
+void test_rms_of_flat_signal_is_zero(){
+  RmsAccumulator r;
+  for(int i=0;i<1000;i++) r.add(1650);
+  TEST_ASSERT_DOUBLE_WITHIN(0.001, 0, r.rms());
+}
+
+void test_rms_empty_is_zero_and_reset_works(){
+  RmsAccumulator r;
+  TEST_ASSERT_EQUAL_DOUBLE(0, r.rms());
+  r.add(1); r.add(-1);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1, r.rms());
+  r.reset();
+  TEST_ASSERT_EQUAL_DOUBLE(0, r.rms());
+}
+
+static const double T_OFF_MAX=2.0, T_ON_MIN=22.0;
+static const uint32_t T_SETTLE=500;
+static const uint8_t T_CONFIRM=3;
+
+void test_ct_normal_operation_is_ok(){
+  CurrentCheck c;
+  for(int i=0;i<20;i++){
+    TEST_ASSERT_EQUAL_UINT8(CT_OK, c.update(28.0, true,  5000, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));
+    TEST_ASSERT_EQUAL_UINT8(CT_OK, c.update(0.3,  false, 5000, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));
+  }
+}
+
+void test_ct_current_when_off_needs_confirmation(){
+  CurrentCheck c;
+  TEST_ASSERT_EQUAL_UINT8(CT_OK, c.update(27, false, 5000, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));
+  TEST_ASSERT_EQUAL_UINT8(CT_OK, c.update(27, false, 5500, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));
+  TEST_ASSERT_EQUAL_UINT8(CT_CURRENT_WHEN_OFF, c.update(27, false, 6000, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));
+  TEST_ASSERT_EQUAL_UINT8(CT_CURRENT_WHEN_OFF, c.update(27, false, 6500, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));  // keeps reporting
+}
+
+void test_ct_single_off_spike_is_ignored(){
+  CurrentCheck c;
+  c.update(27, false, 5000, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM);
+  c.update(27, false, 5500, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM);
+  TEST_ASSERT_EQUAL_UINT8(CT_OK, c.update(0.2, false, 6000, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));   // resets the count
+  TEST_ASSERT_EQUAL_UINT8(CT_OK, c.update(27,  false, 6500, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));
+}
+
+void test_ct_ignores_readings_right_after_a_switch(){
+  // contactor drop-out time + the measurement window: readings < settle after a command change don't count
+  CurrentCheck c;
+  for(int i=0;i<10;i++) TEST_ASSERT_EQUAL_UINT8(CT_OK, c.update(27, false, 100, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));
+  for(int i=0;i<10;i++) TEST_ASSERT_EQUAL_UINT8(CT_OK, c.update(0,  true,  100, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));
+}
+
+void test_ct_welded_contactor_detected_across_short_off_periods(){
+  // Welded control contactor during a firing: only ~1 settled reading per OFF period, ON readings in between
+  // must not reset the OFF evidence.
+  CurrentCheck c; uint8_t r=CT_OK;
+  for(int w=0; w<3 && r==CT_OK; w++){
+    c.update(28, true,  2000, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM);
+    r=c.update(28, false, 700, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM);
+  }
+  TEST_ASSERT_EQUAL_UINT8(CT_CURRENT_WHEN_OFF, r);
+}
+
+void test_ct_off_threshold_is_strict(){
+  CurrentCheck c;
+  for(int i=0;i<5;i++) TEST_ASSERT_EQUAL_UINT8(CT_OK, c.update(2.0, false, 5000, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));
+}
+
+void test_ct_low_current_when_on_reported_once_per_episode(){
+  CurrentCheck c;
+  c.update(18, true, 5000, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM);
+  c.update(18, true, 5500, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM);
+  TEST_ASSERT_EQUAL_UINT8(CT_LOW_CURRENT_WHEN_ON, c.update(18, true, 6000, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));
+  TEST_ASSERT_EQUAL_UINT8(CT_OK, c.update(18, true, 6500, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));        // already reported
+  TEST_ASSERT_EQUAL_UINT8(CT_OK, c.update(28, true, 7000, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM));        // recovered
+  c.update(0, true, 7500, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM);
+  c.update(0, true, 8000, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM);
+  TEST_ASSERT_EQUAL_UINT8(CT_LOW_CURRENT_WHEN_ON, c.update(0, true, 8500, T_OFF_MAX, T_ON_MIN, T_SETTLE, T_CONFIRM)); // new episode
+}
+
+void test_ct_low_current_check_disabled_with_zero_min(){
+  CurrentCheck c;
+  for(int i=0;i<10;i++) TEST_ASSERT_EQUAL_UINT8(CT_OK, c.update(0, true, 5000, T_OFF_MAX, 0, T_SETTLE, T_CONFIRM));
+}
+
+void test_ct_off_check_cannot_be_disabled_by_zero_min(){
+  CurrentCheck c; uint8_t r=CT_OK;
+  for(int i=0;i<3;i++) r=c.update(27, false, 5000, T_OFF_MAX, 0, T_SETTLE, T_CONFIRM);
+  TEST_ASSERT_EQUAL_UINT8(CT_CURRENT_WHEN_OFF, r);
+}
+
+/*
 ** Program line parser
 */
 static void assert_line(const char *line, uint8_t ret, uint16_t t, uint16_t g, uint16_t d){
@@ -580,6 +685,19 @@ int main(int, char **){
   RUN_TEST(test_heartbeat_restart_after_reactivation);
   RUN_TEST(test_heartbeat_records_max_loop_gap);
   RUN_TEST(test_heartbeat_survives_millis_wrap);
+
+  RUN_TEST(test_rms_of_sine_removes_dc_bias);
+  RUN_TEST(test_rms_of_flat_signal_is_zero);
+  RUN_TEST(test_rms_empty_is_zero_and_reset_works);
+  RUN_TEST(test_ct_normal_operation_is_ok);
+  RUN_TEST(test_ct_current_when_off_needs_confirmation);
+  RUN_TEST(test_ct_single_off_spike_is_ignored);
+  RUN_TEST(test_ct_ignores_readings_right_after_a_switch);
+  RUN_TEST(test_ct_welded_contactor_detected_across_short_off_periods);
+  RUN_TEST(test_ct_off_threshold_is_strict);
+  RUN_TEST(test_ct_low_current_when_on_reported_once_per_episode);
+  RUN_TEST(test_ct_low_current_check_disabled_with_zero_min);
+  RUN_TEST(test_ct_off_check_cannot_be_disabled_by_zero_min);
 
   RUN_TEST(test_parse_valid_lines);
   RUN_TEST(test_parse_temperature_limit);

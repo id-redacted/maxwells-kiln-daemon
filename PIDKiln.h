@@ -34,8 +34,18 @@ const int MAX_Prog_File_Size=10240;  // maximum file size (bytes) that can be up
 #define MAXCS1  27    // for hardware SPI - HSPI (MOSI-13, MISO-12, CLK-14) - 1st device CS-27
 #define MAXCS2  15    // same SPI - 2nd device CS-15 (comment out if no second thermocouple)
 
-// If you have power meter - uncoment this
-//#define ENERGY_MON_PIN 33       // if you don't use - comment out
+// Current transformer (CT clamp, e.g. SCT-013-030/-050, voltage output) on ONE heater leg, biased to mid-supply
+// (~1.65 V) by a divider + capacitor. Used for the welded-contactor / low-current checks and energy logging.
+// GPIO33 = ADC1 (works with WiFi on). Without a CT and bias circuit the pin floats and the "current while OFF" check
+// will (correctly) refuse to trust it - comment ENERGY_MON_PIN out only if there is no CT at all.
+#define ENERGY_MON_PIN 33
+#define CT_AMPS_PER_VOLT 30.0   // A per V RMS of your CT (SCT-013-030: 30, SCT-013-050: 50)
+#define MAINS_HZ 60             // the CT is sampled over 2 whole mains cycles
+#define MAINS_VOLTAGE 240       // for energy logging only
+#define CT_PERIOD_MS 500        // one current measurement every 500 ms
+#define CT_OFF_MAX_A 2.0        // more than this while commanded OFF = welded contactor -> abort/alarm. Not a pref on purpose.
+#define CT_SETTLE_MS 500        // ignore readings this close to an output change (contactor travel, measurement window)
+#define CT_CONFIRM 3            // readings in a row before acting
 
 #define ALARM_PIN 26        // HIGH while the alarm is latched (any abort, abnormal reset) - until a human acknowledges it
 
@@ -260,6 +270,7 @@ typedef enum { // program menu positions
   PRF_THERMAL_RUN,
   PRF_ALARM_TIMEOUT,
   PRF_ERROR_GRACE_COUNT,
+  PRF_CT_ON_MIN,
 
   PRF_DBG_SERIAL,
   PRF_DBG_SYSLOG,
@@ -276,7 +287,7 @@ const char *PrefsName[]={
 "NTP_Server1","NTP_Server2","NTP_Server3","GMT_Offset_sec","Daylight_Offset_sec","Initial_Date","Initial_Time",
 "PID_Window","PID_Kp","PID_Ki","PID_Kd","PID_POE","PID_Temp_Threshold",
 "LOG_Window","LOG_Files_Limit",
-"MIN_Temperature","MAX_Temperature","MAX_Housing_Temperature","Thermal_Runaway","Alarm_Timeout","MAX31855_Error_Grace_Count",
+"MIN_Temperature","MAX_Temperature","MAX_Housing_Temperature","Thermal_Runaway","Alarm_Timeout","MAX31855_Error_Grace_Count","CT_On_Min_Current",
 "DBG_Serial","DBG_Syslog","DBG_Syslog_Srv","DBG_Syslog_Port",
 };
 
