@@ -119,7 +119,7 @@ int pos=0;
 void Prefs_updated_hook(){
 
   // We have running program - update PID parameters
-  if(Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED){
+  if(Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED || Program_run_state==PR_THRESHOLD){
     KilnPID.SetTunings(Prefs[PRF_PID_KP].value.vfloat,Prefs[PRF_PID_KI].value.vfloat,Prefs[PRF_PID_KD].value.vfloat); // set actual PID parameters
   }
 }
@@ -243,7 +243,7 @@ char tmp[30];
         break;
       case PRF_THERMAL_RUN:
         Prefs[PRF_THERMAL_RUN].type=UINT16;
-        Prefs[PRF_THERMAL_RUN].value.uint16=130;
+        Prefs[PRF_THERMAL_RUN].value.uint16=0;   // minutes, 0 = disabled (matches data/etc/pidkiln.conf; was 130 - a copy of MAX_Housing_Temperature)
         break;
       case PRF_ALARM_TIMEOUT:
         Prefs[PRF_ALARM_TIMEOUT].type=UINT16;

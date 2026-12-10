@@ -33,6 +33,21 @@ const int MAX_Prog_File_Size=10240;  // maximum file size (bytes) that can be up
 uint16_t ALARM_countdown=0; // countdown in seconds to stop alarm
 
 /*
+** Control task scheduling and watchdog
+**
+** The control loop (temperature readout, PID, relays, safety checks) runs on core 1 at a priority above
+** the network/UI tasks. WiFi and the network stack run on core 0. For full separation also build
+** AsyncTCP with -DCONFIG_ASYNC_TCP_RUNNING_CORE=0 (its default lets it run on either core).
+**
+** Only the control task is subscribed to the task watchdog. If it stops running for CONTROL_WDT_TIMEOUT_MS
+** the ESP32 panics and resets. After a reset no program is running, so outputs are driven LOW (heating off).
+** A hung web server / AsyncTCP is NOT watched, so it cannot reset the device during a firing.
+*/
+#define CONTROL_TASK_CORE      1
+#define CONTROL_TASK_PRIORITY  12     // above Input_loop (1), Power_metter (2) and AsyncTCP (3 in me-no-dev, 10 in ESP32Async fork)
+#define CONTROL_WDT_TIMEOUT_MS 10000  // 10s - control loop normally feeds it every ~10ms
+
+/*
 ** Temperature, PID and probes variables/definitions
 */
 // Temperature & PID variables
@@ -162,6 +177,7 @@ typedef enum {
   PR_ERR_MAX31B_INT_ERR,  // failed to read MAX31855 internal temperature on case
   PR_ERR_MAX31B_KPROBE,   // failed to read K-probe temperature on case
   PR_ERR_USER_ABORT,      // user aborted
+  PR_ERR_THERMAL_RUNAWAY, // heating requested but temperature did not rise within Thermal_Runaway minutes (failed element, dislodged thermocouple)
   PR_ERR_end
 } PROGRAM_ERROR_STATE;
 

@@ -1,6 +1,14 @@
 # pidkiln
 PIDKiln is PID temperature controller, for any task involving high temperatures - like burning ceramic, glass fusing, soft metal melting, burning lost wax casting forms - and probably much more.
 
+## Changes in this fork (safety)
+Forked from [Saur0o0n/PIDKiln](https://github.com/Saur0o0n/PIDKiln) (GPL-2.0).
+- **Control loop on its own core** - `Program_Loop` runs on core 1 at priority 12 (was core 0, priority 1, sharing the core with WiFi). For full separation build AsyncTCP with `-DCONFIG_ASYNC_TCP_RUNNING_CORE=0`.
+- **Task watchdog guards the control loop** - upstream disabled all watchdogs. Now only `Program_Loop` is subscribed (10 s timeout, panic + reset), so a hung control loop can no longer freeze the heater relay ON, while a hung web server still cannot reset a firing. Abnormal resets are logged at boot; a running program is never resumed after a reset.
+- **Outputs forced LOW first in `setup()`** - relay/alarm pins were left floating until the end of setup (after WiFi connect). Hardware pull-downs on the relay driver inputs are still required for the reset/boot window.
+- **Aborts work in every active state** - `ABORT_Program()` ignored the `PR_THRESHOLD` state although the heater keeps running in it; web "End" and PID re-tuning also now include it.
+- **Thermal runaway check implemented** - `Thermal_Runaway` was documented in `pidkiln.conf` but never used. It now aborts (error `PR_ERR_THERMAL_RUNAWAY`) when heat is requested but the kiln does not gain 5 C within the window. Code default fixed to 0 (disabled), matching the config file - set a value for your kiln.
+
 ## Key features:
 - Interface accessible both from LCD screen and WWW Webpage
 - Unlimited (limited only by storage) temperature programs number, program file size limited to 10KiB (but this is artificial limit - can be extended)

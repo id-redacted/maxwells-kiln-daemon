@@ -602,7 +602,7 @@ int params = request->params();
         else START_Program();
       }else if(p->name().equalsIgnoreCase("prog_pause") && Program_run_state==PR_RUNNING){
         PAUSE_Program();
-      }else if(p->name().equalsIgnoreCase("prog_end") && (Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED)){
+      }else if(p->name().equalsIgnoreCase("prog_end") && (Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED || Program_run_state==PR_THRESHOLD)){
         END_Program();
       }else if(p->name().equalsIgnoreCase("prog_abort")){
         ABORT_Program(PR_ERR_USER_ABORT);
