@@ -8,6 +8,10 @@
 #include <U8g2lib.h>
 #include <Update.h>
 
+// Web templates in data/ use '~' placeholders. The library must be compiled with the same character
+// (platformio.ini passes -DTEMPLATE_PLACEHOLDER='~' globally; Arduino IDE needs it in build flags - see README).
+static_assert(TEMPLATE_PLACEHOLDER == '~', "ESPAsyncWebServer must be built with -DTEMPLATE_PLACEHOLDER='~'");
+
 // Other variables
 //
 String template_str;  // Stores template pareser output

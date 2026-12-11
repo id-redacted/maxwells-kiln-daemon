@@ -38,7 +38,8 @@
 ** Static, editable parameters. Some of them, can be replaces with PIDKiln preferences.
 ** Please set them up before uploading.
 */
-#define TEMPLATE_PLACEHOLDER '~' // THIS DOESN'T WORK NOW FROM HERE - replace it in library! Arduino/libraries/ESPAsyncWebServer/src/WebResponseImpl.h
+// TEMPLATE_PLACEHOLDER ('~') must be set for the ESPAsyncWebServer library build, not here - see platformio.ini.
+// Defining it in the sketch only hid a wrong library setting; PIDKiln_http.ino now static_asserts it.
 
 // If you have Wrover with PSRAM
 #define MALLOC ps_malloc
