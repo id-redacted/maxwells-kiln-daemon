@@ -9,6 +9,7 @@
 #include <unity.h>
 #include "../../src/kiln/kiln_types.h"
 #include "../../src/kiln/kiln_safety.h"
+#include "../../src/kiln/kiln_config.h"
 
 void setUp(){}
 void tearDown(){}
@@ -571,6 +572,72 @@ void test_step_deadline_with_monotonic_seconds(){
   TEST_ASSERT_FALSE(step_ended(1000, 1000+3600, 500));          // a counter going backwards never ends a step early
 }
 
+/*
+** Config parsing (pidkiln.conf and web prefs)
+*/
+void test_conf_line_split(){
+  char k[40], v[40];
+  TEST_ASSERT_TRUE(split_conf_line("MAX_Temperature = 1260", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_EQUAL_STRING("MAX_Temperature", k); TEST_ASSERT_EQUAL_STRING("1260", v);
+  // no space before '=' used to drop the key's last letter ("MAX_Temperatur") and silently keep the default
+  TEST_ASSERT_TRUE(split_conf_line("MAX_Temperature=1100", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_EQUAL_STRING("MAX_Temperature", k); TEST_ASSERT_EQUAL_STRING("1100", v);
+  TEST_ASSERT_TRUE(split_conf_line("  PID_Kp = 120   # gains x6", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_EQUAL_STRING("PID_Kp", k); TEST_ASSERT_EQUAL_STRING("120", v);
+  // '#' inside a value (passwords) is kept - only whitespace + '#' starts a comment
+  TEST_ASSERT_TRUE(split_conf_line("Auth_Password = ab#cd", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_EQUAL_STRING("ab#cd", v);
+  TEST_ASSERT_FALSE(split_conf_line("# MAX_Temperature = 1", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_FALSE(split_conf_line("", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_FALSE(split_conf_line("no equals sign", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_FALSE(split_conf_line("= 5", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_FALSE(split_conf_line("Key =   ", k, sizeof k, v, sizeof v));
+  char small[4];
+  TEST_ASSERT_FALSE(split_conf_line("LongKeyName = 1", small, sizeof small, v, sizeof v));   // never truncated silently
+}
+
+void test_parse_int_strict(){
+  long n;
+  TEST_ASSERT_TRUE(parse_int_strict("1260", &n));  TEST_ASSERT_EQUAL(1260, n);
+  TEST_ASSERT_TRUE(parse_int_strict("-3600", &n)); TEST_ASSERT_EQUAL(-3600, n);
+  TEST_ASSERT_TRUE(parse_int_strict("+5", &n));    TEST_ASSERT_EQUAL(5, n);
+  TEST_ASSERT_FALSE(parse_int_strict("twenty", &n));   // toInt() gave 0: silently disabled the runaway check
+  TEST_ASSERT_FALSE(parse_int_strict("20min", &n));
+  TEST_ASSERT_FALSE(parse_int_strict("", &n));
+  TEST_ASSERT_FALSE(parse_int_strict("-", &n));
+  TEST_ASSERT_FALSE(parse_int_strict("1.5", &n));
+  TEST_ASSERT_FALSE(parse_int_strict("99999999999", &n));
+}
+
+void test_parse_float_strict(){
+  double d;
+  TEST_ASSERT_TRUE(parse_float_strict("1.2", &d));   TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.2, d);
+  TEST_ASSERT_TRUE(parse_float_strict("120", &d));   TEST_ASSERT_DOUBLE_WITHIN(1e-9, 120, d);
+  TEST_ASSERT_TRUE(parse_float_strict("-0.5", &d));  TEST_ASSERT_DOUBLE_WITHIN(1e-9, -0.5, d);
+  TEST_ASSERT_TRUE(parse_float_strict(".5", &d));    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.5, d);
+  TEST_ASSERT_FALSE(parse_float_strict("1.2.3", &d));
+  TEST_ASSERT_FALSE(parse_float_strict("abc", &d));
+  TEST_ASSERT_FALSE(parse_float_strict(".", &d));
+  TEST_ASSERT_FALSE(parse_float_strict("", &d));
+  TEST_ASSERT_FALSE(parse_float_strict("1e5", &d));
+}
+
+void test_parse_date_time(){
+  int a,b,c;
+  TEST_ASSERT_TRUE(parse_date("2026-12-10", &a,&b,&c)); TEST_ASSERT_EQUAL(2026,a); TEST_ASSERT_EQUAL(12,b); TEST_ASSERT_EQUAL(10,c);
+  TEST_ASSERT_TRUE(parse_date("2021.11.18", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_date("2022-05", &a,&b,&c));      // used to crash every boot (atoi(NULL))
+  TEST_ASSERT_FALSE(parse_date("2022-13-01", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_date("2022-02-00", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_date("1969-01-01", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_date("2022-01-01x", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_date("a very long string that would overflow a small buffer", &a,&b,&c));
+  TEST_ASSERT_TRUE(parse_time("23:59:59", &a,&b,&c)); TEST_ASSERT_EQUAL(23,a); TEST_ASSERT_EQUAL(59,c);
+  TEST_ASSERT_FALSE(parse_time("24:00:00", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_time("12:00", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_time("", &a,&b,&c));
+}
+
 void test_tc_type_codes(){
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('K'));
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('k'));
@@ -837,6 +904,10 @@ int main(int, char **){
   RUN_TEST(test_ramp_setpoint_never_passes_step_target);
   RUN_TEST(test_ramp_setpoint_already_past_target_is_pulled_back);
   RUN_TEST(test_step_deadline_with_monotonic_seconds);
+  RUN_TEST(test_conf_line_split);
+  RUN_TEST(test_parse_int_strict);
+  RUN_TEST(test_parse_float_strict);
+  RUN_TEST(test_parse_date_time);
   RUN_TEST(test_tc_type_codes);
   RUN_TEST(test_tc_cr0_expected);
   RUN_TEST(test_tc_decode_temperatures);

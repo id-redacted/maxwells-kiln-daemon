@@ -125,6 +125,7 @@ char str[33];
 void Clean_LOGS(){
 char fname[MAX_FILENAME];
 
+  if(!Prefs[PRF_LOG_LIMIT].value.uint16) return;   // 0 = unlimited (it used to delete every log, incl. the one just closed)
   if(Logs_DIR_size<=Prefs[PRF_LOG_LIMIT].value.uint16) return;
   DBG dbgLog(LOG_INFO,"[LOG] Cleaning logs...\n");
   for(uint16_t a=Prefs[PRF_LOG_LIMIT].value.uint16; a<Logs_DIR_size; a++){
