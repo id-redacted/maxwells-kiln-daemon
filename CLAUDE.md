@@ -52,7 +52,7 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
   CI runs them before the firmware build.
 - `src/kiln/kiln_types.h` holds the program state and error enums and `program_is_active()`. **Use `program_is_active()` for every
   "heater may be on" check.**
-- `src/kiln/kiln_safety.{h,cpp}` holds `RunawayDetector`, `check_limits`, the thermocouple grace counter, `relay_window_update` and `parse_program_line`.
+- `src/kiln/kiln_safety.{h,cpp}` holds `RunawayDetector`, `check_limits`, the thermocouple grace counter, `RelayWindow` / `relay_on_time` and `parse_program_line`.
   The .ino files read globals, prefs and `millis()`, call these functions, then log, abort and switch outputs based on the result.
 - **New safety logic goes into `src/kiln/` with tests first.** Keep hardware, globals and logging out of it.
 - The tests are characterisation tests: they pin current behaviour. "KNOWN BUG" tests document behaviour that a follow-up will fix.
@@ -121,8 +121,9 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
   A `togo` of 0 now means "no ramp": the next dwell step sets the target directly, which is a full-power climb.
 - **PID gains scale with `PID_Window`.** The PID output is milliseconds of ON time per window, so a change to the window means multiplying Kp, Ki and Kd by the same ratio.
   Changing `PID_Window` from the web UI during a firing does not update `SetOutputLimits` (it only re-applies the tunings), so the limits stay at the old window.
-- **No minimum contactor pulse yet.** A small PID output gives ON pulses of a few ms, which can chatter a contactor (pull-in takes about 20–50 ms).
-  The fix is a minimum ON/OFF time, around 1 s, in `relay_window_update`.
+- **Heater output = `RelayWindow`.** The ON time is latched once per window and clamped to `RELAY_MIN_PULSE_MS` (1000 ms, in PIDKiln.h).
+  That gives at most one contactor close per window, and no ON or OFF period shorter than 1 s. PID changes take effect at the next window (up to 30 s later).
+  Abort and End still switch the outputs off immediately. Set `RELAY_MIN_PULSE_MS` to 0 only for a direct SSR.
 - **Web prefs are saved with no range check:** `toInt()` is cast straight to uint8/uint16, so 70000 wraps to 4464. The HTML min/max is the only guard.
   `Thermal_Runaway` is not on the web form at all; it can only be set in `pidkiln.conf`.
 - `MIN_Temperature` = 10 aborts a firing that starts below 10 °C (an unheated space in winter).

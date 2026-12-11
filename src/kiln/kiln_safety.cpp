@@ -50,11 +50,28 @@ void grace_on_ok(uint8_t &errors){
 }
 
 
-bool relay_window_update(uint32_t now_ms, uint32_t &window_start_ms, uint16_t window_ms, double on_time_ms){
-  if(now_ms - window_start_ms > window_ms){ // time to shift the relay window
-    window_start_ms += window_ms;
+uint32_t relay_on_time(double pid_on_ms, uint16_t window_ms, uint16_t min_pulse_ms){
+  if(!(pid_on_ms >= min_pulse_ms) || !(pid_on_ms > 0)) return 0;             // too short, zero, negative or NaN -> OFF
+  if(pid_on_ms >= window_ms || pid_on_ms > (double)window_ms - min_pulse_ms) return (uint32_t)window_ms+1; // full, or OFF gap too short -> ON all window
+  return (uint32_t)pid_on_ms;
+}
+
+void RelayWindow::begin(uint32_t now_ms){
+  start_ms=now_ms;
+  on_ms=0;
+  latched=false;
+}
+
+bool RelayWindow::update(uint32_t now_ms, uint16_t window_ms, double pid_on_ms, uint16_t min_pulse_ms){
+  if(now_ms - start_ms > window_ms){        // time to shift the relay window
+    start_ms += window_ms;
+    latched=false;
   }
-  return on_time_ms > now_ms - window_start_ms;
+  if(!latched){
+    on_ms=relay_on_time(pid_on_ms, window_ms, min_pulse_ms);
+    latched=true;
+  }
+  return now_ms - start_ms < on_ms;
 }
 
 

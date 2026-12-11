@@ -48,11 +48,27 @@ bool grace_on_error(uint8_t &errors, uint8_t grace_count);
 void grace_on_ok(uint8_t &errors);
 
 /*
-** Time-proportioned relay window (PID_Window ms). Advances window_start by one window when it has elapsed,
-** and returns true if the heater output should be ON at `now_ms` for a PID output of `on_time_ms`.
+** Time-proportioned relay window (PID_Window ms) for a mechanical contactor.
+**
+** The ON time is latched once at the start of each window from the PID output (ms) and clamped by
+** relay_on_time(): shorter than min_pulse_ms -> OFF for the whole window; an OFF gap shorter than min_pulse_ms ->
+** ON for the whole window. So per window the contactor closes at most once, every ON and OFF period lasts at
+** least min_pulse_ms, and a full output gives no gap at window boundaries. A PID output that changes mid-window
+** takes effect at the next window (<= one window of delay) - aborts/ends don't wait: they switch outputs off directly.
 ** Unsigned arithmetic - correct across the millis() wrap at ~49.7 days.
 */
-bool relay_window_update(uint32_t now_ms, uint32_t &window_start_ms, uint16_t window_ms, double on_time_ms);
+// ON time (ms) to use for a window. Returns window_ms+1 for "ON the whole window". NaN/negative -> 0.
+uint32_t relay_on_time(double pid_on_ms, uint16_t window_ms, uint16_t min_pulse_ms);
+
+struct RelayWindow {
+  uint32_t start_ms = 0;
+  uint32_t on_ms = 0;        // latched ON time for the current window
+  bool latched = false;
+
+  void begin(uint32_t now_ms);   // program start: first window starts now, latched at the next update()
+  // Returns true if the heater output should be ON at now_ms. Advances at most one window per call.
+  bool update(uint32_t now_ms, uint16_t window_ms, double pid_on_ms, uint16_t min_pulse_ms);
+};
 
 /*
 ** Program file line "temp:togo:dwell" (degrees C : minutes : minutes).
