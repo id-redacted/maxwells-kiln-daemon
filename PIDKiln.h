@@ -37,7 +37,7 @@ const int MAX_Prog_File_Size=10240;  // maximum file size (bytes) that can be up
 // If you have power meter - uncoment this
 //#define ENERGY_MON_PIN 33       // if you don't use - comment out
 
-#define ALARM_PIN 26        // Pin goes high on abort
+#define ALARM_PIN 26        // HIGH while the alarm is latched (any abort, abnormal reset) - until a human acknowledges it
 
 // Heartbeat for the EXTERNAL hardware watchdog (retriggerable monostable / charge pump) whose relay is in series
 // with the safety contactor coil. Toggles at 10 Hz only while a program is active and the control loop is running;
@@ -52,7 +52,7 @@ const int MAX_Prog_File_Size=10240;  // maximum file size (bytes) that can be up
 #ifdef BENCH_TEST_HANG_AFTER_S
 #warning "BENCH_TEST_HANG_AFTER_S is defined - this firmware deliberately hangs the control loop. Bench use only."
 #endif
-uint16_t ALARM_countdown=0; // countdown in seconds to stop alarm
+AlarmLatch Alarm;           // alarm latch - see src/kiln/kiln_safety.h
 
 /*
 ** Control task scheduling and watchdog

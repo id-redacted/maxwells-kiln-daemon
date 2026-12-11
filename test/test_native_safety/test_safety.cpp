@@ -26,6 +26,48 @@ void test_active_states_are_running_paused_threshold(){
 }
 
 /*
+** Alarm latch and start permission
+*/
+void test_alarm_trip_latches_until_acknowledged(){
+  AlarmLatch a;
+  TEST_ASSERT_FALSE(a.latched);
+  a.trip(PR_ERR_TOO_HOT);
+  TEST_ASSERT_TRUE(a.latched);
+  TEST_ASSERT_EQUAL_UINT8(PR_ERR_TOO_HOT, a.reason);
+  a.acknowledge();
+  TEST_ASSERT_FALSE(a.latched);
+}
+
+void test_alarm_keeps_first_reason(){
+  AlarmLatch a;
+  a.trip(PR_ERR_THERMAL_RUNAWAY);
+  a.trip(PR_ERR_USER_ABORT);
+  TEST_ASSERT_EQUAL_UINT8(PR_ERR_THERMAL_RUNAWAY, a.reason);   // root cause, not the last thing that happened
+}
+
+void test_alarm_retrips_after_ack(){
+  AlarmLatch a;
+  a.trip(PR_ERR_TOO_COLD); a.acknowledge();
+  a.trip(PR_ERR_MAX31A_NC);
+  TEST_ASSERT_TRUE(a.latched);
+  TEST_ASSERT_EQUAL_UINT8(PR_ERR_MAX31A_NC, a.reason);
+}
+
+void test_alarm_ack_without_alarm_is_harmless(){
+  AlarmLatch a;
+  a.acknowledge();
+  TEST_ASSERT_FALSE(a.latched);
+}
+
+void test_start_allowed_only_from_idle_states_without_alarm(){
+  for(int s=PR_NONE; s<PR_end; s++){
+    bool idle_with_program = (s==PR_READY || s==PR_ENDED || s==PR_ABORTED);
+    TEST_ASSERT_EQUAL_MESSAGE(idle_with_program, start_allowed((PROGRAM_RUN_STATE)s, false), "no alarm");
+    TEST_ASSERT_FALSE_MESSAGE(start_allowed((PROGRAM_RUN_STATE)s, true), "alarm latched");
+  }
+}
+
+/*
 ** Thermal runaway
 */
 void test_runaway_disabled_never_trips(){
@@ -487,6 +529,12 @@ void test_ramp_rate_zero_minutes_is_finite(){
 int main(int, char **){
   UNITY_BEGIN();
   RUN_TEST(test_active_states_are_running_paused_threshold);
+
+  RUN_TEST(test_alarm_trip_latches_until_acknowledged);
+  RUN_TEST(test_alarm_keeps_first_reason);
+  RUN_TEST(test_alarm_retrips_after_ack);
+  RUN_TEST(test_alarm_ack_without_alarm_is_harmless);
+  RUN_TEST(test_start_allowed_only_from_idle_states_without_alarm);
 
   RUN_TEST(test_runaway_disabled_never_trips);
   RUN_TEST(test_runaway_not_heating_never_trips);

@@ -3,6 +3,24 @@
 */
 #include "kiln_safety.h"
 
+void AlarmLatch::trip(uint8_t why){
+  if(!latched){
+    latched=true;
+    reason=why;
+  }
+}
+
+void AlarmLatch::acknowledge(){
+  latched=false;
+  reason=0;
+}
+
+bool start_allowed(PROGRAM_RUN_STATE state, bool alarm_latched){
+  if(alarm_latched) return false;
+  return state==PR_READY || state==PR_ENDED || state==PR_ABORTED;
+}
+
+
 void RunawayDetector::reset(){
   start_ms=0;
   base_temp=0;

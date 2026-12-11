@@ -247,7 +247,7 @@ char tmp[30];
         break;
       case PRF_ALARM_TIMEOUT:
         Prefs[PRF_ALARM_TIMEOUT].type=UINT16;
-        Prefs[PRF_ALARM_TIMEOUT].value.uint16=0;
+        Prefs[PRF_ALARM_TIMEOUT].value.uint16=0;   // UNUSED since the alarm latches until acknowledged - kept so old pidkiln.conf files still load
         break;
       case PRF_ERROR_GRACE_COUNT:
         Prefs[PRF_ERROR_GRACE_COUNT].type=UINT8;

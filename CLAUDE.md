@@ -98,7 +98,7 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
 4. Remaining safety work, one PR each:
    - ~~Heartbeat GPIO toggled from `Program_Loop` for the external watchdog; it stops on any abort or end.~~ GPIO25, 10 Hz.
    - CT checks: abort on significant current while output is commanded OFF (welded contactor); warn on low current while ON (element failure).
-   - Latch the alarm output until acknowledged (upstream pulses it for `Alarm_Timeout` seconds).
+   - ~~Latch the alarm output until acknowledged (upstream pulses it for `Alarm_Timeout` seconds).~~
    - Port the thermocouple layer to MAX31856: K/N selectable, fault register, 60 Hz filter, keep the error-grace logic.
 5. Later: MQTT / Home Assistant, Orton cone-fire presets (rate-adjusted final temp), firing-log export.
 
@@ -139,6 +139,17 @@ Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABOR
   firing, and at least 1 s. About 2 s is a sensible start. Keep it below `CONTROL_WDT_TIMEOUT_MS` (10 s) so the hardware acts first.
 - `BENCH_TEST_HANG_AFTER_S` (PIDKiln.h) builds firmware that deliberately hangs the control loop. **Bench only.** CI fails if it is enabled in the repo.
 
+## Alarm latch
+- `AlarmLatch Alarm` (src/kiln) trips on every `ABORT_Program` and at boot after an abnormal reset (TWDT, INT WDT, WDT, panic, brownout).
+  `ALARM_PIN` stays HIGH until someone acknowledges it: the web "Acknowledge alarm" button, LCD control screen "Ack!", or a button press
+  on the LCD main screen when no program is loaded. The first reason is kept, and the web status line shows it.
+- `start_allowed()` refuses Start while the alarm is latched, while a program is active (Start used to restart a running program from step 1)
+  and in `PR_NONE`. `Alarm_Timeout` is no longer used.
+- **Not detected:** a plain power loss mid-firing (`ESP_RST_POWERON`). That needs a persisted "program running" flag (NVS or RTC memory), which is a follow-up.
+- Error numbers (`PROGRAM_ERROR_STATE`): 0 file load, 1 line too long, 2 bad char, 3 too hot, 4 too cold, 5 housing too hot,
+  6 TC-A not connected, 7 TC-A error, 8 TC-A probe, 9 TC-B not connected, 10 TC-B error, 11 TC-B probe, 12 user abort,
+  13 thermal runaway, 14 abnormal reset. These are not the program-file error codes, which are listed above.
+
 ## Bench testing (required for each safety feature)
 Use LEDs or a lamp load on the relay-driver outputs, never the kiln. Scope or log-analyze the SSR1, EMR, ALARM and heartbeat pins.
 - Heartbeat: scope GPIO25 together with EMR and SSR1.
@@ -153,6 +164,12 @@ Use LEDs or a lamp load on the relay-driver outputs, never the kiln. Scope or lo
   - The task watchdog then resets the ESP32 within 10 s. After the reset, outputs are LOW, the program is not resumed, and the reset reason is logged.
   - Re-flash normal firmware afterwards.
 - Thermocouple: unplug it mid-run, which must abort, turn both outputs OFF and raise the alarm. Test with grace = 0 and grace > 0.
+- Alarm latch:
+  1. Abort from the web page: ALARM_PIN goes HIGH and stays HIGH (wait at least a minute). The web status shows "ALARM (error 12)".
+  2. With the alarm latched, press Start on the web page and on the LCD. Nothing starts and the outputs stay OFF. Acknowledge, and ALARM goes LOW and Start works.
+  3. With the hang build, let the task watchdog reset the board. After boot, ALARM is HIGH with error 14 and must be acknowledged.
+     The ALARM pin glitches LOW briefly during boot until the alarm is asserted, so check this on the scope.
+  4. Power-cycle normally (power-on reset). No alarm is raised, which is a known gap.
 - Runaway: disconnect the lamp load or pull the thermocouple from the heat source while heat is requested. Expect an abort after `Thermal_Runaway` minutes.
 - Force `PR_THRESHOLD`, then abort and "End" from web and LCD. Both outputs must go OFF.
 - Over-temperature: lower `MAX_Temperature` below ambient + heat-gun temperature. Expect `PR_ERR_TOO_HOT`.
