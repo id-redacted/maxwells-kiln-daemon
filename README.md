@@ -183,6 +183,7 @@ pip install platformio==6.2.0
 pio run                  # build firmware
 pio run -t upload        # flash firmware
 pio run -t uploadfs      # flash SPIFFS image (web UI, etc/pidkiln.conf, programs) from data/
+pio test -e native       # host unit tests for the safety logic in src/kiln (no board needed)
 pio device monitor
 ```
 

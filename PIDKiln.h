@@ -1,6 +1,10 @@
 #include <PID_v1.h>
 #include <Syslog.h>
 
+// Plain C++ core (state/error enums, safety logic) - shared with the native unit tests in test/
+#include "src/kiln/kiln_types.h"
+#include "src/kiln/kiln_safety.h"
+
 /* 
 ** Some definitions - usually you should not edit this, but you may want to
 */
@@ -147,39 +151,9 @@ uint16_t Program_start_temp=0;    // temperature on start of the program
 uint8_t Program_error=0;          // if program finished with errors - remember number
 byte TempA_errors=0,TempB_errors=0; // how many temperature read errors we have skipped
 
-typedef enum { // program menu positions
-  PR_NONE,
-  PR_READY,
-  PR_RUNNING,
-  PR_PAUSED,
-  PR_ABORTED,
-  PR_ENDED,
-  PR_THRESHOLD,
-  PR_end
-} PROGRAM_RUN_STATE;
 PROGRAM_RUN_STATE Program_run_state=PR_NONE; // running program state
 const char *Prog_Run_Names[] = {"unknown","Ready","Running","Paused","Aborted","Ended","Waiting"};
 
-/* 
-**  Program errors:
-*/
-typedef enum {
-  PR_ERR_FILE_LOAD,       // failed to load file
-  PR_ERR_TOO_LONG_LINE,   // program line too long (there is error probably in the line - it should be max. 1111:1111:1111 - so 14 chars, if there where more PIDKiln will throw error without checking why
-  PR_ERR_BAD_CHAR,        // not allowed character in program (only allowed characters are numbers and separator ":")
-  PR_ERR_TOO_HOT,         // exceeded max temperature defined in MAX_Temp
-  PR_ERR_TOO_COLD,        // temperature redout below MIN_Temp
-  PR_ERR_TOO_HOT_HOUSING, // housing temperature exceeded
-  PR_ERR_MAX31A_NC,       // MAX31855 A not connected
-  PR_ERR_MAX31A_INT_ERR,  // failed to read MAX31855 internal temperature on kiln
-  PR_ERR_MAX31A_KPROBE,   // failed to read K-probe temperature on kiln
-  PR_ERR_MAX31B_NC,       // MAX31855 B not connected
-  PR_ERR_MAX31B_INT_ERR,  // failed to read MAX31855 internal temperature on case
-  PR_ERR_MAX31B_KPROBE,   // failed to read K-probe temperature on case
-  PR_ERR_USER_ABORT,      // user aborted
-  PR_ERR_THERMAL_RUNAWAY, // heating requested but temperature did not rise within Thermal_Runaway minutes (failed element, dislodged thermocouple)
-  PR_ERR_end
-} PROGRAM_ERROR_STATE;
 
 /*
 ** Filesystem definintions

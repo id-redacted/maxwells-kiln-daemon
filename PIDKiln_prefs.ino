@@ -119,7 +119,7 @@ int pos=0;
 void Prefs_updated_hook(){
 
   // We have running program - update PID parameters
-  if(Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED || Program_run_state==PR_THRESHOLD){
+  if(program_is_active(Program_run_state)){
     KilnPID.SetTunings(Prefs[PRF_PID_KP].value.vfloat,Prefs[PRF_PID_KI].value.vfloat,Prefs[PRF_PID_KD].value.vfloat); // set actual PID parameters
   }
 }

@@ -606,7 +606,7 @@ int params = request->params();
         else START_Program();
       }else if(p->name().equalsIgnoreCase("prog_pause") && Program_run_state==PR_RUNNING){
         PAUSE_Program();
-      }else if(p->name().equalsIgnoreCase("prog_end") && (Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED || Program_run_state==PR_THRESHOLD)){
+      }else if(p->name().equalsIgnoreCase("prog_end") && program_is_active(Program_run_state)){
         END_Program();
       }else if(p->name().equalsIgnoreCase("prog_abort")){
         ABORT_Program(PR_ERR_USER_ABORT);

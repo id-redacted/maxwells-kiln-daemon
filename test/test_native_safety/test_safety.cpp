@@ -1,0 +1,343 @@
+/*
+** Host-side unit tests for the plain C++ safety core (src/kiln).   pio test -e native
+**
+** These pin down CURRENT behaviour (characterisation tests) so that refactors and the planned safety work
+** can't change it by accident. Tests marked "KNOWN BUG" document behaviour that a follow-up PR will fix -
+** when fixing, change the expectation in the same commit as the code.
+*/
+#include <string.h>
+#include <unity.h>
+#include "../../src/kiln/kiln_types.h"
+#include "../../src/kiln/kiln_safety.h"
+
+void setUp(){}
+void tearDown(){}
+
+static const uint32_t MIN_MS = 60000UL;
+
+/*
+** Program states
+*/
+void test_active_states_are_running_paused_threshold(){
+  for(int s=PR_NONE; s<PR_end; s++){
+    bool expected = (s==PR_RUNNING || s==PR_PAUSED || s==PR_THRESHOLD);
+    TEST_ASSERT_EQUAL_MESSAGE(expected, program_is_active((PROGRAM_RUN_STATE)s), "state");
+  }
+}
+
+/*
+** Thermal runaway
+*/
+void test_runaway_disabled_never_trips(){
+  RunawayDetector r;
+  for(uint32_t t=1000; t<10*60*MIN_MS; t+=MIN_MS)
+    TEST_ASSERT_FALSE(r.update(t, 1000, 20, 0));
+  TEST_ASSERT_EQUAL_UINT32(0, r.start_ms);
+}
+
+void test_runaway_not_heating_never_trips(){
+  RunawayDetector r;
+  // set only 4.9C above kiln - below RUNAWAY_MIN_DELTA, so not "asking for heat"
+  for(uint32_t t=1000; t<5*60*MIN_MS; t+=MIN_MS)
+    TEST_ASSERT_FALSE(r.update(t, 104.9, 100, 20));
+}
+
+void test_runaway_trips_after_window_without_rise(){
+  RunawayDetector r;
+  const uint32_t t0=5000;
+  TEST_ASSERT_FALSE(r.update(t0, 200, 100, 20));                 // arms the window
+  TEST_ASSERT_FALSE(r.update(t0+20*MIN_MS, 200, 104.9, 20));     // exactly at the window - not yet (strict >)
+  TEST_ASSERT_TRUE (r.update(t0+20*MIN_MS+1, 200, 104.9, 20));   // 4.9C rise is not enough
+}
+
+void test_runaway_delta_of_exactly_5C_counts_as_heating(){
+  RunawayDetector r;
+  TEST_ASSERT_FALSE(r.update(1000, 105, 100, 1));
+  TEST_ASSERT_TRUE (r.update(1000+MIN_MS+1, 105, 100, 1));
+}
+
+void test_runaway_progress_restarts_window(){
+  RunawayDetector r;
+  const uint32_t t0=5000;
+  r.update(t0, 500, 100, 20);
+  TEST_ASSERT_FALSE(r.update(t0+20*MIN_MS-1, 500, 105, 20));     // +5C just in time - window restarts here
+  TEST_ASSERT_EQUAL_UINT32(t0+20*MIN_MS-1, r.start_ms);
+  TEST_ASSERT_EQUAL_DOUBLE(105, r.base_temp);
+  TEST_ASSERT_FALSE(r.update(t0+39*MIN_MS, 500, 109, 20));       // second window still running
+  TEST_ASSERT_TRUE (r.update(t0+40*MIN_MS, 500, 109, 20));       // no further 5C - trips
+}
+
+void test_runaway_leaving_heating_resets_window(){
+  RunawayDetector r;
+  r.update(1000, 200, 100, 1);
+  TEST_ASSERT_FALSE(r.update(1000+MIN_MS/2, 102, 100, 1));       // setpoint reached (dwell / cooling)
+  TEST_ASSERT_EQUAL_UINT32(0, r.start_ms);
+  TEST_ASSERT_FALSE(r.update(1000+MIN_MS, 200, 100, 1));         // re-armed from here
+  TEST_ASSERT_FALSE(r.update(1000+2*MIN_MS, 200, 100, 1));
+  TEST_ASSERT_TRUE (r.update(1000+2*MIN_MS+1, 200, 100, 1));
+}
+
+void test_runaway_stays_tripped_until_reset(){
+  RunawayDetector r;
+  r.update(1000, 200, 100, 1);
+  TEST_ASSERT_TRUE(r.update(1000+MIN_MS+1, 200, 100, 1));
+  TEST_ASSERT_TRUE(r.update(1000+MIN_MS+2, 200, 100, 1));        // caller aborts; detector doesn't silently re-arm
+  r.reset();
+  TEST_ASSERT_FALSE(r.update(1000+MIN_MS+3, 200, 100, 1));
+}
+
+void test_runaway_survives_millis_wrap(){
+  RunawayDetector r;
+  const uint32_t t0=0xFFFFFFFFUL - MIN_MS/2;                     // ~49.7 days uptime
+  r.update(t0, 200, 100, 1);
+  TEST_ASSERT_FALSE(r.update(t0+MIN_MS, 200, 100, 1));           // wraps past 0, still within the window
+  TEST_ASSERT_TRUE (r.update(t0+MIN_MS+1, 200, 100, 1));
+}
+
+void test_runaway_quirk_cannot_arm_at_millis_zero(){
+  // start_ms==0 means "not running", so arming at exactly t=0 is deferred to the next call. Harmless
+  // (millis() is 0 only right at boot, before any program can start), documented here.
+  RunawayDetector r;
+  r.update(0, 200, 100, 1);
+  TEST_ASSERT_EQUAL_UINT32(0, r.start_ms);
+  r.update(1, 200, 100, 1);
+  TEST_ASSERT_EQUAL_UINT32(1, r.start_ms);
+}
+
+/*
+** Temperature limits
+*/
+void test_limits_normal(){
+  LimitResult l=check_limits(800, 40, 0, 1260, 130);
+  TEST_ASSERT_FALSE(l.too_cold);
+  TEST_ASSERT_FALSE(l.too_hot);
+  TEST_ASSERT_FALSE(l.housing_too_hot);
+}
+
+void test_limits_boundaries_are_strict(){
+  LimitResult l=check_limits(1260, 130, 10, 1260, 130);
+  TEST_ASSERT_FALSE(l.too_hot);
+  TEST_ASSERT_FALSE(l.housing_too_hot);
+  l=check_limits(10, 0, 10, 1260, 130);
+  TEST_ASSERT_FALSE(l.too_cold);
+}
+
+void test_limits_too_hot(){
+  LimitResult l=check_limits(1260.1, 40, 0, 1260, 130);
+  TEST_ASSERT_TRUE(l.too_hot);
+  TEST_ASSERT_FALSE(l.too_cold);
+}
+
+void test_limits_too_cold(){
+  LimitResult l=check_limits(4.9, 40, 5, 1260, 130);
+  TEST_ASSERT_TRUE(l.too_cold);
+  TEST_ASSERT_FALSE(l.too_hot);
+}
+
+void test_limits_cold_wins_over_hot_on_inverted_config(){
+  LimitResult l=check_limits(50, 40, 100, 10, 130);              // min > max: misconfigured
+  TEST_ASSERT_TRUE(l.too_cold);
+  TEST_ASSERT_FALSE(l.too_hot);
+}
+
+void test_limits_housing_independent_of_kiln(){
+  LimitResult l=check_limits(1300, 131, 0, 1260, 130);
+  TEST_ASSERT_TRUE(l.too_hot);
+  TEST_ASSERT_TRUE(l.housing_too_hot);
+  l=check_limits(-5, 131, 0, 1260, 130);
+  TEST_ASSERT_TRUE(l.too_cold);
+  TEST_ASSERT_TRUE(l.housing_too_hot);
+}
+
+/*
+** Thermocouple error grace
+*/
+void test_grace_zero_aborts_on_first_error(){
+  uint8_t e=0;
+  TEST_ASSERT_TRUE(grace_on_error(e, 0));
+  TEST_ASSERT_EQUAL_UINT8(0, e);
+}
+
+void test_grace_tolerates_n_consecutive_errors(){
+  uint8_t e=0;
+  for(int i=0;i<3;i++) TEST_ASSERT_FALSE(grace_on_error(e, 3));
+  TEST_ASSERT_EQUAL_UINT8(3, e);
+  TEST_ASSERT_TRUE(grace_on_error(e, 3));
+}
+
+void test_grace_good_reading_decrements_to_zero(){
+  uint8_t e=2;
+  grace_on_ok(e); TEST_ASSERT_EQUAL_UINT8(1, e);
+  grace_on_ok(e); TEST_ASSERT_EQUAL_UINT8(0, e);
+  grace_on_ok(e); TEST_ASSERT_EQUAL_UINT8(0, e);
+}
+
+void test_grace_alternating_errors_never_abort(){
+  uint8_t e=0;
+  for(int i=0;i<1000;i++){
+    TEST_ASSERT_FALSE(grace_on_error(e, 1));
+    grace_on_ok(e);
+  }
+}
+
+void test_grace_one_error_per_two_good_reads_still_aborts_if_burst(){
+  uint8_t e=0;
+  TEST_ASSERT_FALSE(grace_on_error(e, 2));
+  TEST_ASSERT_FALSE(grace_on_error(e, 2));
+  grace_on_ok(e);                                                // one good reading only recovers one
+  TEST_ASSERT_FALSE(grace_on_error(e, 2));
+  TEST_ASSERT_TRUE (grace_on_error(e, 2));
+}
+
+/*
+** Relay window (time-proportioned output)
+*/
+void test_window_zero_output_is_always_off(){
+  uint32_t ws=1000;
+  for(uint32_t t=1000; t<1000+3*20000; t+=250)
+    TEST_ASSERT_FALSE(relay_window_update(t, ws, 20000, 0));
+}
+
+void test_window_half_duty(){
+  uint32_t ws=1000;
+  TEST_ASSERT_TRUE (relay_window_update(1000,       ws, 20000, 10000));
+  TEST_ASSERT_TRUE (relay_window_update(1000+9999,  ws, 20000, 10000));
+  TEST_ASSERT_FALSE(relay_window_update(1000+10000, ws, 20000, 10000));
+  TEST_ASSERT_FALSE(relay_window_update(1000+19999, ws, 20000, 10000));
+  TEST_ASSERT_EQUAL_UINT32(1000, ws);
+}
+
+void test_window_full_duty_on_through_window(){
+  uint32_t ws=0;
+  for(uint32_t t=1; t<20000; t+=100)
+    TEST_ASSERT_TRUE(relay_window_update(t, ws, 20000, 20000));
+}
+
+void test_window_advances_by_one_window(){
+  uint32_t ws=1000;
+  TEST_ASSERT_FALSE(relay_window_update(1000+20000, ws, 20000, 5000));  // elapsed == window: not shifted yet
+  TEST_ASSERT_EQUAL_UINT32(1000, ws);
+  TEST_ASSERT_TRUE(relay_window_update(1000+20001, ws, 20000, 5000));   // shifted, new window starts ON
+  TEST_ASSERT_EQUAL_UINT32(21000, ws);
+}
+
+void test_window_after_stall_is_off_until_caught_up(){
+  // Control loop stalled for ~3 windows: the window only advances one step per call and the
+  // output stays OFF (fail-safe) until it has caught up.
+  uint32_t ws=0;
+  const uint32_t t=3*20000+5000;
+  TEST_ASSERT_FALSE(relay_window_update(t, ws, 20000, 19000));
+  TEST_ASSERT_EQUAL_UINT32(20000, ws);
+  TEST_ASSERT_FALSE(relay_window_update(t, ws, 20000, 19000));
+  TEST_ASSERT_EQUAL_UINT32(40000, ws);
+  TEST_ASSERT_TRUE (relay_window_update(t, ws, 20000, 19000));     // caught up: 5000ms into the window
+  TEST_ASSERT_EQUAL_UINT32(60000, ws);
+}
+
+void test_window_survives_millis_wrap(){
+  uint32_t ws=0xFFFFFFFFUL-5000;
+  TEST_ASSERT_TRUE (relay_window_update(ws+4000,  ws, 30000, 15000));
+  TEST_ASSERT_TRUE (relay_window_update(ws+14999, ws, 30000, 15000));   // past the wrap
+  TEST_ASSERT_FALSE(relay_window_update(ws+15000, ws, 30000, 15000));
+}
+
+void test_window_max_uint16_window(){
+  uint32_t ws=0;
+  TEST_ASSERT_TRUE (relay_window_update(60000, ws, 65535, 65535));
+  TEST_ASSERT_FALSE(relay_window_update(60000, ws, 65535, 30000));
+}
+
+/*
+** Program line parser
+*/
+static void assert_line(const char *line, uint8_t ret, uint16_t t, uint16_t g, uint16_t d){
+  uint16_t out[3]={0xAAAA,0xAAAA,0xAAAA};
+  TEST_ASSERT_EQUAL_UINT8_MESSAGE(ret, parse_program_line(line, (uint8_t)strlen(line), 1260, out), line);
+  if(ret==0){
+    TEST_ASSERT_EQUAL_UINT16_MESSAGE(t, out[0], line);
+    TEST_ASSERT_EQUAL_UINT16_MESSAGE(g, out[1], line);
+    TEST_ASSERT_EQUAL_UINT16_MESSAGE(d, out[2], line);
+  }
+}
+
+void test_parse_valid_lines(){
+  assert_line("1000:60:30", 0, 1000, 60, 30);
+  assert_line("0:0:0",      0, 0, 0, 0);
+  assert_line("1260:9999:9999", 0, 1260, 9999, 9999);
+  assert_line("05:007:0010",0, 5, 7, 10);
+}
+
+void test_parse_temperature_limit(){
+  assert_line("1260:1:1", 0, 1260, 1, 1);
+  assert_line("1261:1:1", 4, 0, 0, 0);
+}
+
+void test_parse_rejects_bad_characters(){
+  assert_line("10a0:60:30", 3, 0, 0, 0);
+  assert_line("-5:60:30",   3, 0, 0, 0);
+  assert_line("1000;60:30", 3, 0, 0, 0);   // ';' is just past ':' in ASCII
+  assert_line("1000/60:30", 3, 0, 0, 0);   // '/' is just before '0'
+  assert_line("1000 :60:30",3, 0, 0, 0);
+}
+
+void test_parse_KNOWN_BUG_short_lines_fill_from_the_end(){
+  // KNOWN BUG: fields are filled back to front, so a missing field shifts the others.
+  assert_line("1000:60", 0, 0, 1000, 60);  // intended probably temp 1000, togo 60 - runs as temp 0
+  assert_line("1000",    0, 0, 0, 1000);
+  assert_line("",        0, 0, 0, 0);
+}
+
+void test_parse_skips_embedded_nul(){
+  const char line[]={'1','0','0',':','5','\0',':','2'};
+  uint16_t out[3];
+  TEST_ASSERT_EQUAL_UINT8(0, parse_program_line(line, sizeof(line), 1260, out));
+  TEST_ASSERT_EQUAL_UINT16(100, out[0]);
+  TEST_ASSERT_EQUAL_UINT16(5,   out[1]);
+  TEST_ASSERT_EQUAL_UINT16(2,   out[2]);
+}
+// Not tested here on purpose (undefined behaviour today, fixed in the parser PR):
+//   more than two ':' (writes outside out[]), fields longer than 9 digits (int overflow).
+
+
+int main(int, char **){
+  UNITY_BEGIN();
+  RUN_TEST(test_active_states_are_running_paused_threshold);
+
+  RUN_TEST(test_runaway_disabled_never_trips);
+  RUN_TEST(test_runaway_not_heating_never_trips);
+  RUN_TEST(test_runaway_trips_after_window_without_rise);
+  RUN_TEST(test_runaway_delta_of_exactly_5C_counts_as_heating);
+  RUN_TEST(test_runaway_progress_restarts_window);
+  RUN_TEST(test_runaway_leaving_heating_resets_window);
+  RUN_TEST(test_runaway_stays_tripped_until_reset);
+  RUN_TEST(test_runaway_survives_millis_wrap);
+  RUN_TEST(test_runaway_quirk_cannot_arm_at_millis_zero);
+
+  RUN_TEST(test_limits_normal);
+  RUN_TEST(test_limits_boundaries_are_strict);
+  RUN_TEST(test_limits_too_hot);
+  RUN_TEST(test_limits_too_cold);
+  RUN_TEST(test_limits_cold_wins_over_hot_on_inverted_config);
+  RUN_TEST(test_limits_housing_independent_of_kiln);
+
+  RUN_TEST(test_grace_zero_aborts_on_first_error);
+  RUN_TEST(test_grace_tolerates_n_consecutive_errors);
+  RUN_TEST(test_grace_good_reading_decrements_to_zero);
+  RUN_TEST(test_grace_alternating_errors_never_abort);
+  RUN_TEST(test_grace_one_error_per_two_good_reads_still_aborts_if_burst);
+
+  RUN_TEST(test_window_zero_output_is_always_off);
+  RUN_TEST(test_window_half_duty);
+  RUN_TEST(test_window_full_duty_on_through_window);
+  RUN_TEST(test_window_advances_by_one_window);
+  RUN_TEST(test_window_after_stall_is_off_until_caught_up);
+  RUN_TEST(test_window_survives_millis_wrap);
+  RUN_TEST(test_window_max_uint16_window);
+
+  RUN_TEST(test_parse_valid_lines);
+  RUN_TEST(test_parse_temperature_limit);
+  RUN_TEST(test_parse_rejects_bad_characters);
+  RUN_TEST(test_parse_KNOWN_BUG_short_lines_fill_from_the_end);
+  RUN_TEST(test_parse_skips_embedded_nul);
+  return UNITY_END();
+}

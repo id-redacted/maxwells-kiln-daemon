@@ -33,29 +33,13 @@ void IRAM_ATTR onTimer(){
 //
 byte add_program_line(String& linia){
 uint16_t prg[3];
-uint8_t a=0,pos=2;
-int multi=1;
+uint8_t a=0;
 
   // Looking for line dddd:dddd:dddd (temperature:time in minutes:time in minutes) - assume max 1350:9999:9999
   char p_line[15];
   strcpy(p_line,linia.c_str());
   DBG dbgLog(LOG_DEBUG,"[PRG] Sanitizing line: '%s'\n",p_line);
-  a=linia.length(); // going back to front
-  prg[2]=0;prg[1]=prg[0]=0;
-  while(a--){
-    if(p_line[a]=='\0') continue;
-    //DBG Serial.printf(" %d(%d)\n",(byte)p_line[a],a);
-    if(p_line[a]<48 || p_line[a]>58) return 3;  // if this are not numbers or : - exit  
-    if(p_line[a]==58){ // separator :
-      multi=1;
-      pos--;
-    }else{
-      //DBG Serial.printf("pos: %d, multi: %d, prg[%d] is %d, current value:%d\n",pos,multi,pos,prg[pos],p_line[a]-48);
-      prg[pos]+=multi*(p_line[a]-48);
-      multi*=10;
-    }
-  }
-  if(prg[0]>Prefs[PRF_MAX_TEMP].value.uint16) return 4;   // check if we do not exceed max temperature
+  if((a=parse_program_line(p_line,linia.length(),Prefs[PRF_MAX_TEMP].value.uint16,prg))) return a;   // 3 = bad char, 4 = too hot
   Program[Program_size].temp=prg[0];
   Program[Program_size].togo=prg[1];
   Program[Program_size].dwell=prg[2];
@@ -312,7 +296,7 @@ void END_Program(){
 void ABORT_Program(uint8_t error){
 
   // PR_THRESHOLD is an active state too (PID keeps driving the heater) - aborts must work there as well
-  if(Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED || Program_run_state==PR_THRESHOLD){
+  if(program_is_active(Program_run_state)){
     Program_error=error;
     DBG dbgLog(LOG_INFO,"[PRG] Aborting program with error: %d\n",Program_error);
     END_Program();
@@ -471,54 +455,39 @@ void START_Program(){
 }
 
 
-// Thermal runaway / heating failure detection (Thermal_Runaway preference, minutes, 0 = disabled).
-// While the controller is trying to heat (set temperature 5C+ above kiln temperature), the kiln must gain
-// another 5C within the window - otherwise abort. Catches failed elements, a dislodged thermocouple
-// (reads low while heater runs at 100%) and an open contactor/relay.
+// Thermal runaway / heating failure detection - logic in src/kiln/kiln_safety.cpp (RunawayDetector)
 //
-#define RUNAWAY_MIN_DELTA 5.0   // C - set_temp must be this much above kiln_temp to count as "heating"
-#define RUNAWAY_MIN_RISE  5.0   // C - required rise within the window
-static uint32_t Runaway_start_ms=0;  // 0 = window not running
-static double Runaway_base_temp=0;
+static RunawayDetector Runaway;
 
 void Reset_Runaway_Check(){
-  Runaway_start_ms=0;
-  Runaway_base_temp=0;
+  Runaway.reset();
 }
 
 void Thermal_Runaway_Check(){
 uint16_t window_min=Prefs[PRF_THERMAL_RUN].value.uint16;
-uint32_t now=millis();
 
-  if(!window_min){ Reset_Runaway_Check(); return; }   // feature disabled
-
-  if(set_temp - kiln_temp >= RUNAWAY_MIN_DELTA){       // we are asking for heat
-    if(!Runaway_start_ms){                             // start new window
-      Runaway_start_ms=now;
-      Runaway_base_temp=kiln_temp;
-    }else if(kiln_temp >= Runaway_base_temp+RUNAWAY_MIN_RISE){   // making progress - restart window from here
-      Runaway_start_ms=now;
-      Runaway_base_temp=kiln_temp;
-    }else if(now-Runaway_start_ms > (uint32_t)window_min*60000UL){
-      DBG dbgLog(LOG_ERR,"[PRG] Safety check failed - no %.0fC rise in %d min while heating (kiln:%.1f set:%.1f)\n",RUNAWAY_MIN_RISE,window_min,kiln_temp,set_temp);
-      ABORT_Program(PR_ERR_THERMAL_RUNAWAY);
-    }
-  }else Reset_Runaway_Check();                        // at/above setpoint, dwell reached or cooling - nothing to watch
+  if(Runaway.update(millis(),set_temp,kiln_temp,window_min)){
+    DBG dbgLog(LOG_ERR,"[PRG] Safety check failed - no %.0fC rise in %d min while heating (kiln:%.1f set:%.1f)\n",RUNAWAY_MIN_RISE,window_min,kiln_temp,set_temp);
+    ABORT_Program(PR_ERR_THERMAL_RUNAWAY);
+  }
 }
 
 
 // Check all possible safety measures - if something is wrong - abort
 //
 void SAFETY_Check(){
+LimitResult lim;
+
   Thermal_Runaway_Check();
-  if(kiln_temp<Prefs[PRF_MIN_TEMP].value.uint8){
+  lim=check_limits(kiln_temp,case_temp,Prefs[PRF_MIN_TEMP].value.uint8,Prefs[PRF_MAX_TEMP].value.uint16,Prefs[PRF_MAX_HOUSING_TEMP].value.uint16);
+  if(lim.too_cold){
     DBG dbgLog(LOG_ERR,"[PRG] Safety check failed - MIN temperature < %d\n",Prefs[PRF_MIN_TEMP].value.uint8);
     ABORT_Program(PR_ERR_TOO_COLD);
-  }else if(kiln_temp>Prefs[PRF_MAX_TEMP].value.uint16){
+  }else if(lim.too_hot){
     DBG dbgLog(LOG_ERR,"[PRG] Safety check failed - MAX temperature > %d\n",Prefs[PRF_MAX_TEMP].value.uint16);
     ABORT_Program(PR_ERR_TOO_HOT);  
   }
-  if(case_temp>Prefs[PRF_MAX_HOUSING_TEMP].value.uint16){
+  if(lim.housing_too_hot){
     DBG dbgLog(LOG_ERR,"[PRG] Safety check failed - MAX housing temperature > %d\n",Prefs[PRF_MAX_HOUSING_TEMP].value.uint16);
     ABORT_Program(PR_ERR_TOO_HOT_HOUSING);
   }
@@ -571,7 +540,7 @@ uint32_t now;
       // Do Main view screen refreshing if there is a program and if it's running
       if(LCD_State==SCR_MAIN_VIEW && Program_run_size && LCD_Main==MAIN_VIEW1) LCD_display_mainv1();
 
-      if(Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED || Program_run_state==PR_THRESHOLD){
+      if(program_is_active(Program_run_state)){
         // Do all the program recalc
         Program_calculate_steps();
 
@@ -586,13 +555,10 @@ uint32_t now;
     }
 
     // Do the PID stuff
-    if(Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED || Program_run_state==PR_THRESHOLD){
+    if(program_is_active(Program_run_state)){
       KilnPID.Compute();
 
-      if (now - windowStartTime > Prefs[PRF_PID_WINDOW].value.uint16){ //time to shift the Relay Window
-        windowStartTime += Prefs[PRF_PID_WINDOW].value.uint16;
-      }
-      if (pid_out*PID_WINDOW_DIVIDER > now - windowStartTime) Enable_SSR();
+      if (relay_window_update(now, windowStartTime, Prefs[PRF_PID_WINDOW].value.uint16, pid_out*PID_WINDOW_DIVIDER)) Enable_SSR();
       else Disable_SSR();
     }
     //yield();
