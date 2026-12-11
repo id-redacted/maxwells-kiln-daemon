@@ -35,11 +35,11 @@ byte add_program_line(String& linia){
 uint16_t prg[3];
 uint8_t a=0;
 
-  // Looking for line dddd:dddd:dddd (temperature:time in minutes:time in minutes) - assume max 1350:9999:9999
-  char p_line[15];
-  strcpy(p_line,linia.c_str());
-  DBG dbgLog(LOG_DEBUG,"[PRG] Sanitizing line: '%s'\n",p_line);
-  if((a=parse_program_line(p_line,linia.length(),Prefs[PRF_MAX_TEMP].value.uint16,prg))) return a;   // 3 = bad char, 4 = too hot
+  // Line dddd:dddd:dddd (temperature:time in minutes:time in minutes) - validated in parse_program_line()
+  if(Program_size>=MAX_PRG_LENGTH) return 6;   // Program[] is full - more lines would write past its end
+  DBG dbgLog(LOG_DEBUG,"[PRG] Sanitizing line: '%s'\n",linia.c_str());
+  if(linia.length()>255) return 2;               // parse_program_line() takes a uint8_t length (Load_program limits it to 15 anyway)
+  if((a=parse_program_line(linia.c_str(),linia.length(),Prefs[PRF_MAX_TEMP].value.uint16,prg))) return a;   // PRG_LINE_* codes
   Program[Program_size].temp=prg[0];
   Program[Program_size].togo=prg[1];
   Program[Program_size].dwell=prg[2];
@@ -395,12 +395,12 @@ static boolean is_it_dwell=false;
         DBG dbgLog(LOG_DEBUG,"[PRG] Next step:%d Start step:%d Togo:%d Run_step:%d/%d Set_temp:%.3f\n",next_step_end,step_start,Program_run[Program_run_step].togo,Program_run_step,Program_run_size,set_temp);
         
         if(Program_run_step>0){ // is this a next step?
-          temp_incr=(float)(Program_run[Program_run_step].temp-Program_run[Program_run_step-1].temp)/(Program_run[Program_run_step].togo*60);
+          temp_incr=ramp_rate_per_s(Program_run[Program_run_step-1].temp,Program_run[Program_run_step].temp,Program_run[Program_run_step].togo);
           DBG dbgLog(LOG_DEBUG,"[PRG] temp_inc:%f Step_temp:%d Step-1_temp:%d\n",temp_incr,Program_run[Program_run_step].temp,Program_run[Program_run_step-1].temp);
         }else{      // or this is teh first one?
           DBG dbgLog(LOG_DEBUG,"[DBG] First step.\n");
           set_temp=kiln_temp;
-          temp_incr=(float)(Program_run[Program_run_step].temp-kiln_temp)/(Program_run[Program_run_step].togo*60);
+          temp_incr=ramp_rate_per_s(kiln_temp,Program_run[Program_run_step].temp,Program_run[Program_run_step].togo);
         }
         Program_recalculate_ETA(false);   // recalculate ETA for normal step
       }else{

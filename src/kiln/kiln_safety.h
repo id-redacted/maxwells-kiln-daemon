@@ -55,11 +55,20 @@ void grace_on_ok(uint8_t &errors);
 bool relay_window_update(uint32_t now_ms, uint32_t &window_start_ms, uint16_t window_ms, double on_time_ms);
 
 /*
-** Program file line "temp:togo:dwell" (degrees C : minutes : minutes), parsed back to front.
-** Returns 0 = ok (out[] filled), 3 = character other than 0-9 or ':', 4 = temperature above max_temp.
-** Moved unchanged from add_program_line(). KNOWN BUGS (fixed in a follow-up PR, tests document them):
-**  - more than two ':' underflows the field index and writes outside out[];
-**  - lines with fewer than three fields fill from the END ("1000:60" = temp 0, togo 1000, dwell 60);
-**  - a field longer than 9 digits overflows the int multiplier.
+** Program file line "temp:togo:dwell" (degrees C : minutes : minutes).
+** Exactly three non-empty fields of 1-5 digits, each <= 65535, temp <= max_temp. Reads exactly `len` bytes (no NUL
+** needed). On failure out[] is all zero. Result codes are shown to the user (web upload page / LCD "Error: n"):
 */
+#define PRG_LINE_OK         0
+//      1 = file open / no program selected, 2 = line longer than 15 chars (Load_program)
+#define PRG_LINE_BAD_CHAR   3   // anything other than 0-9 and ':'
+#define PRG_LINE_TOO_HOT    4   // temperature above MAX_Temperature
+#define PRG_LINE_BAD_FORMAT 5   // not exactly three fields, empty field, more than 5 digits or value > 65535
+//      6 = more than MAX_PRG_LENGTH program lines (add_program_line)
 uint8_t parse_program_line(const char *line, uint8_t len, uint16_t max_temp, uint16_t out[3]);
+
+/*
+** Setpoint change per second for a ramp from `from_temp` to `to_temp` in `togo_min` minutes.
+** togo_min == 0 returns 0 (no ramp; the following dwell step sets the target directly) instead of dividing by zero.
+*/
+float ramp_rate_per_s(double from_temp, double to_temp, uint16_t togo_min);
