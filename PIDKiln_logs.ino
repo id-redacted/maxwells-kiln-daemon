@@ -42,6 +42,11 @@ struct tm timeinfo, *tmm;
         strftime(str, 29, "%F %T", tmm);
         LOGFile.printf("Possible end at: %s\n", str);
       }
+#ifdef TC_CHIP_MAX31856
+      LOGFile.printf("Thermocouple: MAX31856, kiln type %c, %d Hz rejection\n",TC_A_TYPE,TC_MAINS_HZ);
+#else
+      LOGFile.printf("Thermocouple: MAX31855 (type K)\n");
+#endif
       LOGFile.printf("PID values. Kp:%.2f Ki:%.2f Kd:%.2f\n",Prefs[PRF_PID_KP].value.vfloat,Prefs[PRF_PID_KI].value.vfloat,Prefs[PRF_PID_KD].value.vfloat);
       LOGFile.printf("Start temperature: %.1fC\n",kiln_temp);
       LOGFile.printf("CSV filename: %s\n-=-=-= Starting program =-=-=-=-\n",str);

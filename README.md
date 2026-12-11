@@ -7,6 +7,7 @@ maxwells-kiln-daemon is forked from [Saur0o0n/PIDKiln](https://github.com/Saur0o
 - **Task watchdog guards the control loop** - upstream disabled all watchdogs. Now only `Program_Loop` is subscribed (10 s timeout, panic + reset), so a hung control loop can no longer freeze the heater relay ON, while a hung web server still cannot reset a firing. Abnormal resets are logged at boot; a running program is never resumed after a reset.
 - **Outputs forced LOW first in `setup()`** - relay/alarm pins were left floating until the end of setup (after WiFi connect). Hardware pull-downs on the relay driver inputs are still required for the reset/boot window.
 - **Aborts work in every active state** - `ABORT_Program()` ignored the `PR_THRESHOLD` state although the heater keeps running in it; web "End" and PID re-tuning also now include it.
+- **MAX31856 thermocouples** - kiln and housing thermocouples on MAX31856 boards, with the type set in `PIDKiln.h` (K or N, also S/R), a 60 Hz notch filter, open-circuit detection and the fault register. If the chip loses its configuration, the firing aborts. Small register-level driver, no extra library. Comment out `TC_CHIP_MAX31856` to keep MAX31855 boards.
 - **CT current checks** - a CT clamp on one heater leg (GPIO33) is sampled over whole mains cycles every 500 ms. Current while the heater is commanded OFF (welded contactor) aborts the program and latches the alarm; low current while ON (failed element) logs a warning. Replaces EmonLib, which assumed a 10-bit ADC and sampled less than one mains cycle on the ESP32.
 - **Alarm latches until acknowledged** - any abort, and boot after a watchdog/panic/brownout reset, latch the alarm output (upstream pulsed it for `Alarm_Timeout` seconds, default off). Acknowledge on the web page or LCD; no program can start while it is latched, nor while one is already running.
 - **Heartbeat for an external hardware watchdog** - GPIO25 toggles at 10 Hz only while a program is active and the control loop is running (the toggle is the loop's last statement); LOW when idle/ended/aborted. Wire it to a charge pump or retriggerable monostable in series with the safety contactor coil, so a hung or dead ESP32 drops the contactor without relying on firmware.
@@ -104,7 +105,21 @@ GND	| GND
 34	| S2
 35	| S1
 
-**MAX31855**
+**MAX31856** (default in this fork)
+
+Same HSPI bus and CS pins as the MAX31855 below, but the MAX31856 is written to as well, so **SDI must be wired to GPIO13**.
+Set the thermocouple type in `PIDKiln.h` (`TC_A_TYPE`, `TC_B_TYPE`). Don't put a pull-up on MISO (GPIO12 is a strapping pin).
+
+EPS32	| MAX31856 A / B
+--------|---------
++3.3V	| VIN
+GND	| GND
+12	| SDO
+13	| SDI
+14	| SCK
+27 / 15	| CS
+
+**MAX31855** (legacy - comment out `TC_CHIP_MAX31856`)
 
 Connected to one of three SPI on ESP32 - called HSPI (MOSI-13, MISO-12, CLK-14) CS-27/15
 Add 10nF capacitor to thermocouple input pins - it's a must to have reliable readout.
@@ -202,7 +217,7 @@ Before flashing:
 ### Building with Arduino IDE / arduino-cli (unsupported, not CI-tested)
 
 The sketch still lives in the repo root, so it can be opened as an Arduino sketch. Clone it into a folder named `PIDKiln`.
-- Install the same versions as `platformio.ini`: ESP32 core 3.3.13, ESP32Async/AsyncTCP 3.6.1, ESP32Async/ESPAsyncWebServer 3.12.1, PID 1.2.1, U8g2 2.36.18, Syslog 2.0.0, and [Saur0o0n/MAX31855](https://github.com/Saur0o0n/MAX31855) at commit acba885.
+- Install the same versions as `platformio.ini`: ESP32 core 3.3.13, ESP32Async/AsyncTCP 3.6.1, ESP32Async/ESPAsyncWebServer 3.12.1, PID 1.2.1, U8g2 2.36.18, Syslog 2.0.0, and (only for MAX31855 boards) [Saur0o0n/MAX31855](https://github.com/Saur0o0n/MAX31855) at commit acba885.
 - The libraries must be compiled with `-DTEMPLATE_PLACEHOLDER=126 -DCONFIG_ASYNC_TCP_RUNNING_CORE=0 -DBOARD_HAS_PSRAM`.
   - With arduino-cli, pass `--build-property "compiler.cpp.extra_flags=..."` and the same for `compiler.c.extra_flags`.
   - In the IDE, put both lines in a `platform.local.txt` next to the core's `platform.txt`.

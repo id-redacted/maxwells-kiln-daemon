@@ -145,6 +145,39 @@ struct CurrentCheck {
 };
 
 /*
+** MAX31856 thermocouple converter - register decoding (the SPI driver is in PIDKiln_addons.ino).
+** The driver reads all 16 registers (0x00..0x0F) in one transaction; decode_max31856 checks that the chip still has
+** OUR configuration (CR0, CR1) before trusting anything: a missing chip reads all 0/1, and a chip reset by a supply
+** glitch comes back as type K, NOT converting - its temperature registers would then be stale.
+**   TC_NO_CHIP: config mismatch - no reading (handled like "MAX31855 did not respond": immediate abort)
+**   TC_FAULT:   any Fault Status Register bit (open thermocouple, over/under-voltage, out of range, CJ/TC thresholds)
+**               - goes through the error-grace counter like the MAX31855 faults
+*/
+constexpr uint8_t tc_type_code(char t){      // CR1 TC TYPE field; 0xFF = not a thermocouple type
+  return (t=='B'||t=='b')?0 : (t=='E'||t=='e')?1 : (t=='J'||t=='j')?2 : (t=='K'||t=='k')?3 :
+         (t=='N'||t=='n')?4 : (t=='R'||t=='r')?5 : (t=='S'||t=='s')?6 : (t=='T'||t=='t')?7 : 0xFF;
+}
+// CR0: continuous conversion (0x80), open-circuit detection OCFAULT=01 (0x10, thermocouple + leads < 5 kOhm),
+// comparator fault mode, cold junction on, mains rejection 60 Hz (bit0=0) or 50 Hz (bit0=1)
+#define MAX31856_CR0_EXPECTED(hz) ((uint8_t)(0x90 | ((hz)==50 ? 0x01 : 0x00)))
+#define MAX31856_CR0_FAULTCLR 0x02   // self-clearing, ignored when comparing
+
+#define TC_OK      0
+#define TC_FAULT   1
+#define TC_NO_CHIP 2
+
+struct TcReading {
+  uint8_t status;
+  uint8_t sr;       // Fault Status Register
+  double tc_c;      // linearized thermocouple temperature (C), 1/128 C resolution
+  double cj_c;      // cold junction (chip) temperature (C)
+};
+
+TcReading decode_max31856(const uint8_t regs[16], uint8_t expect_cr0, uint8_t expect_cr1);
+// Space-separated names of the set SR bits, e.g. "OPEN" or "TC_RANGE OV/UV"; always terminated
+void max31856_fault_text(uint8_t sr, char *buf, unsigned len);
+
+/*
 ** Program file line "temp:togo:dwell" (degrees C : minutes : minutes).
 ** Exactly three non-empty fields of 1-5 digits, each <= 65535, temp <= max_temp. Reads exactly `len` bytes (no NUL
 ** needed). On failure out[] is all zero. Result codes are shown to the user (web upload page / LCD "Error: n"):

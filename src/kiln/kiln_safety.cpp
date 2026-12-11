@@ -149,6 +149,36 @@ uint8_t CurrentCheck::update(double irms_a, bool heater_cmd_on, uint32_t ms_sinc
 }
 
 
+TcReading decode_max31856(const uint8_t r[16], uint8_t expect_cr0, uint8_t expect_cr1){
+  TcReading t={TC_OK, r[15], 0, 0};
+  if((uint8_t)(r[0] & ~MAX31856_CR0_FAULTCLR)!=expect_cr0 || r[1]!=expect_cr1){
+    t.status=TC_NO_CHIP;
+    return t;
+  }
+  int32_t ltc=((int32_t)r[12]<<16)|((int32_t)r[13]<<8)|r[14];   // 19-bit signed in bits 23..5
+  if(ltc & 0x800000) ltc-=0x1000000;
+  t.tc_c=(ltc/32)*0.0078125;
+  int32_t cj=((int32_t)r[10]<<8)|r[11];                           // 14-bit signed in bits 15..2
+  if(cj & 0x8000) cj-=0x10000;
+  t.cj_c=(cj/4)*0.015625;
+  if(t.sr) t.status=TC_FAULT;
+  return t;
+}
+
+void max31856_fault_text(uint8_t sr, char *buf, unsigned len){
+  static const char *names[8]={"OPEN","OV/UV","TC_LOW","TC_HIGH","CJ_LOW","CJ_HIGH","TC_RANGE","CJ_RANGE"};
+  if(!len) return;
+  buf[0]=0;
+  unsigned n=0;
+  for(int b=7;b>=0;b--){
+    if(!(sr & (1<<b))) continue;
+    for(const char *p=(n?" ":""); *p && n+1<len; ) buf[n++]=*p++;
+    for(const char *p=names[b]; *p && n+1<len; ) buf[n++]=*p++;
+    buf[n]=0;
+  }
+}
+
+
 uint8_t parse_program_line(const char *line, uint8_t len, uint16_t max_temp, uint16_t out[3]){
 uint32_t val[3]={0,0,0};
 uint8_t field=0,digits=0;

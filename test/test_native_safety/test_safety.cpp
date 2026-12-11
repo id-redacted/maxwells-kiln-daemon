@@ -519,6 +519,102 @@ void test_ct_off_check_cannot_be_disabled_by_zero_min(){
 }
 
 /*
+** MAX31856 register decoding
+*/
+// Build a 16-byte register snapshot (0x00..0x0F) as the driver reads it
+static void tc_regs(uint8_t r[16], uint8_t cr0, uint8_t cr1, int32_t ltc_raw19, int16_t cj_raw14, uint8_t sr){
+  memset(r,0,16);
+  r[0]=cr0; r[1]=cr1; r[2]=0xFF; r[3]=0x7F; r[4]=0xC0; r[5]=0x7F; r[6]=0xFF; r[7]=0x80; r[8]=0x00;
+  uint16_t cj=(uint16_t)(cj_raw14*4);
+  r[10]=cj>>8; r[11]=cj&0xFF;
+  uint32_t ltc=(uint32_t)(ltc_raw19*32) & 0xFFFFFF;
+  r[12]=ltc>>16; r[13]=(ltc>>8)&0xFF; r[14]=ltc&0xFF;
+  r[15]=sr;
+}
+static const uint8_t CR0_60=MAX31856_CR0_EXPECTED(60), CR1_K=3;
+
+void test_tc_type_codes(){
+  TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('K'));
+  TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('k'));
+  TEST_ASSERT_EQUAL_UINT8(4, tc_type_code('N'));
+  TEST_ASSERT_EQUAL_UINT8(6, tc_type_code('S'));
+  TEST_ASSERT_EQUAL_UINT8(0, tc_type_code('B'));
+  TEST_ASSERT_EQUAL_UINT8(0xFF, tc_type_code('X'));
+  TEST_ASSERT_EQUAL_UINT8(0xFF, tc_type_code(0));
+}
+
+void test_tc_cr0_expected(){
+  // auto-convert, open-circuit detection (OCFAULT=01), 60 Hz rejection = bit0 clear, 50 Hz = set
+  TEST_ASSERT_EQUAL_HEX8(0x90, MAX31856_CR0_EXPECTED(60));
+  TEST_ASSERT_EQUAL_HEX8(0x91, MAX31856_CR0_EXPECTED(50));
+}
+
+void test_tc_decode_temperatures(){
+  uint8_t r[16]; TcReading t;
+  tc_regs(r, CR0_60, CR1_K, 128000, 1600, 0);          // 1000.0 C, CJ 25.0 C
+  t=decode_max31856(r, CR0_60, CR1_K);
+  TEST_ASSERT_EQUAL_UINT8(TC_OK, t.status);
+  TEST_ASSERT_DOUBLE_WITHIN(0.001, 1000.0, t.tc_c);
+  TEST_ASSERT_DOUBLE_WITHIN(0.001, 25.0, t.cj_c);
+  tc_regs(r, CR0_60, CR1_K, -128, -64, 0);             // -1.0 C, CJ -1.0 C (sign extension)
+  t=decode_max31856(r, CR0_60, CR1_K);
+  TEST_ASSERT_DOUBLE_WITHIN(0.001, -1.0, t.tc_c);
+  TEST_ASSERT_DOUBLE_WITHIN(0.001, -1.0, t.cj_c);
+  tc_regs(r, CR0_60, CR1_K, 1, 1, 0);                  // resolution: 1/128 C and 1/64 C
+  t=decode_max31856(r, CR0_60, CR1_K);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 0.0078125, t.tc_c);
+  TEST_ASSERT_DOUBLE_WITHIN(1e-6, 0.015625, t.cj_c);
+  tc_regs(r, CR0_60, CR1_K, 1260*128, 0, 0);           // full kiln range
+  TEST_ASSERT_DOUBLE_WITHIN(0.001, 1260.0, decode_max31856(r, CR0_60, CR1_K).tc_c);
+}
+
+void test_tc_fault_bits_are_faults(){
+  uint8_t r[16];
+  for(int b=0;b<8;b++){
+    tc_regs(r, CR0_60, CR1_K, 128000, 1600, (uint8_t)(1<<b));
+    TcReading t=decode_max31856(r, CR0_60, CR1_K);
+    TEST_ASSERT_EQUAL_UINT8(TC_FAULT, t.status);
+    TEST_ASSERT_EQUAL_HEX8(1<<b, t.sr);
+  }
+}
+
+void test_tc_config_mismatch_means_no_chip(){
+  // chip missing (bus reads all 0 or all 1), or chip reset by a glitch (back to defaults: type K, not converting,
+  // 60 Hz) - readings would be stale or for the wrong type, so they must not be used
+  uint8_t r[16]; TcReading t;
+  memset(r,0x00,16); t=decode_max31856(r, CR0_60, CR1_K);
+  TEST_ASSERT_EQUAL_UINT8(TC_NO_CHIP, t.status);
+  memset(r,0xFF,16); t=decode_max31856(r, CR0_60, CR1_K);
+  TEST_ASSERT_EQUAL_UINT8(TC_NO_CHIP, t.status);
+  tc_regs(r, 0x00, 0x03, 128000, 1600, 0);             // power-on defaults
+  TEST_ASSERT_EQUAL_UINT8(TC_NO_CHIP, decode_max31856(r, CR0_60, CR1_K).status);
+  tc_regs(r, CR0_60, 0x03, 128000, 1600, 0);           // configured N, chip says K
+  TEST_ASSERT_EQUAL_UINT8(TC_NO_CHIP, decode_max31856(r, CR0_60, 4).status);
+  tc_regs(r, MAX31856_CR0_EXPECTED(50), CR1_K, 128000, 1600, 0);
+  TEST_ASSERT_EQUAL_UINT8(TC_NO_CHIP, decode_max31856(r, CR0_60, CR1_K).status);
+  tc_regs(r, CR0_60, CR1_K, 128000, 1600, 0xFF);       // mismatch wins over fault bits
+  TEST_ASSERT_EQUAL_UINT8(TC_NO_CHIP, decode_max31856(r, 0x91, CR1_K).status);
+}
+
+void test_tc_fault_clear_bit_is_ignored(){
+  uint8_t r[16];
+  tc_regs(r, CR0_60|0x02, CR1_K, 128000, 1600, 0);
+  TEST_ASSERT_EQUAL_UINT8(TC_OK, decode_max31856(r, CR0_60, CR1_K).status);
+}
+
+void test_tc_fault_text(){
+  char b[80];
+  max31856_fault_text(0x01, b, sizeof(b));
+  TEST_ASSERT_EQUAL_STRING("OPEN", b);
+  max31856_fault_text(0xC2, b, sizeof(b));
+  TEST_ASSERT_EQUAL_STRING("CJ_RANGE TC_RANGE OV/UV", b);
+  max31856_fault_text(0, b, sizeof(b));
+  TEST_ASSERT_EQUAL_STRING("", b);
+  max31856_fault_text(0xFF, b, 8);                    // truncates, stays terminated
+  TEST_ASSERT_EQUAL_UINT(7, strlen(b));
+}
+
+/*
 ** Program line parser
 */
 static void assert_line(const char *line, uint8_t ret, uint16_t t, uint16_t g, uint16_t d){
@@ -698,6 +794,14 @@ int main(int, char **){
   RUN_TEST(test_ct_low_current_when_on_reported_once_per_episode);
   RUN_TEST(test_ct_low_current_check_disabled_with_zero_min);
   RUN_TEST(test_ct_off_check_cannot_be_disabled_by_zero_min);
+
+  RUN_TEST(test_tc_type_codes);
+  RUN_TEST(test_tc_cr0_expected);
+  RUN_TEST(test_tc_decode_temperatures);
+  RUN_TEST(test_tc_fault_bits_are_faults);
+  RUN_TEST(test_tc_config_mismatch_means_no_chip);
+  RUN_TEST(test_tc_fault_clear_bit_is_ignored);
+  RUN_TEST(test_tc_fault_text);
 
   RUN_TEST(test_parse_valid_lines);
   RUN_TEST(test_parse_temperature_limit);
