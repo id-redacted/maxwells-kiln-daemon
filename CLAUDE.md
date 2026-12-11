@@ -186,6 +186,19 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
 - **Legacy:** comment out `TC_CHIP_MAX31856` for MAX31855 boards. That code path is unchanged from before.
 - **GPIO12 strap:** the MAX31856 SDO is high-impedance while CS is high, so it doesn't drive the strap. A pull-up on the breakout's MISO would.
 
+## Web security
+- **Passwords on every write:** every state-changing route and every password-protected file checks `_webAuth()` against the current password.
+  Upload and OTA handlers also authenticate **each chunk**, because the request callback (with `_webAuth`) only runs after the whole body.
+  Don't use `serveStatic().setAuthentication()`: it copies the password at boot.
+- **CSRF:** `_sameOrigin()` checks Origin/Referer on Start, alarm acknowledge, load, prefs, upload and OTA. End, Abort and Pause are never refused on origin.
+- **OTA** is refused while a program is active or the alarm is latched. A failed `Update.begin`/`write` aborts the update.
+- **Program uploads** are written to `UPLOAD_TMP_NAME`, validated, then renamed. A failed upload leaves the existing file alone.
+- **Escaping:** program and log descriptions and string prefs are HTML-escaped (`html_escape`). Names must pass `valid_filename()` before they are echoed.
+- **Still open:**
+  - The defaults `admin`/`hotashell` (web) and AP `hotashell` are public. Boot logs a warning, but nothing enforces a change.
+  - HTTP is plain text.
+  - The prefs page echoes the passwords.
+
 ## Bench testing (required for each safety feature)
 Use LEDs or a lamp load on the relay-driver outputs, never the kiln. Scope or log-analyze the SSR1, EMR, ALARM and heartbeat pins.
 - Heartbeat: scope GPIO25 together with EMR and SSR1.

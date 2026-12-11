@@ -204,6 +204,7 @@ const char *Prog_Run_Names[] = {"unknown","Ready","Running","Paused","Aborted","
 **
 */
 #define MAX_FILENAME 30   // directory+name can be max 32 on SPIFFS
+#define UPLOAD_TMP_NAME "_upload.tmp"   // uploads land here and are renamed only after they validate
 #define MAX_PROGNAME 20   //  - cos we already have /programs/ directory...
 
 const char allowed_chars_in_filename[]="abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890._";
