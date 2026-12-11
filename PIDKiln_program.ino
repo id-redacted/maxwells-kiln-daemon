@@ -33,29 +33,13 @@ void IRAM_ATTR onTimer(){
 //
 byte add_program_line(String& linia){
 uint16_t prg[3];
-uint8_t a=0,pos=2;
-int multi=1;
+uint8_t a=0;
 
-  // Looking for line dddd:dddd:dddd (temperature:time in minutes:time in minutes) - assume max 1350:9999:9999
-  char p_line[15];
-  strcpy(p_line,linia.c_str());
-  DBG dbgLog(LOG_DEBUG,"[PRG] Sanitizing line: '%s'\n",p_line);
-  a=linia.length(); // going back to front
-  prg[2]=0;prg[1]=prg[0]=0;
-  while(a--){
-    if(p_line[a]=='\0') continue;
-    //DBG Serial.printf(" %d(%d)\n",(byte)p_line[a],a);
-    if(p_line[a]<48 || p_line[a]>58) return 3;  // if this are not numbers or : - exit  
-    if(p_line[a]==58){ // separator :
-      multi=1;
-      pos--;
-    }else{
-      //DBG Serial.printf("pos: %d, multi: %d, prg[%d] is %d, current value:%d\n",pos,multi,pos,prg[pos],p_line[a]-48);
-      prg[pos]+=multi*(p_line[a]-48);
-      multi*=10;
-    }
-  }
-  if(prg[0]>Prefs[PRF_MAX_TEMP].value.uint16) return 4;   // check if we do not exceed max temperature
+  // Line dddd:dddd:dddd (temperature:time in minutes:time in minutes) - validated in parse_program_line()
+  if(Program_size>=MAX_PRG_LENGTH) return 6;   // Program[] is full - more lines would write past its end
+  DBG dbgLog(LOG_DEBUG,"[PRG] Sanitizing line: '%s'\n",linia.c_str());
+  if(linia.length()>255) return 2;               // parse_program_line() takes a uint8_t length (Load_program limits it to 15 anyway)
+  if((a=parse_program_line(linia.c_str(),linia.length(),Prefs[PRF_MAX_TEMP].value.uint16,prg))) return a;   // PRG_LINE_* codes
   Program[Program_size].temp=prg[0];
   Program[Program_size].togo=prg[1];
   Program[Program_size].dwell=prg[2];
@@ -295,6 +279,8 @@ char file[32];
 void END_Program(){
 
   DBG dbgLog(LOG_INFO,"[PRG] Ending program cleanly\n");
+  // Size the external watchdog timeout from this (must be well above it): longest gap between heartbeat updates
+  DBG dbgLog(LOG_INFO,"[PRG] Longest control loop gap during this program: %u ms\n",(unsigned)ControlHeartbeat.max_gap_ms);
   Program_run_state=PR_ENDED;
   KilnPID.SetMode(MANUAL);
   Disable_SSR();
@@ -312,13 +298,13 @@ void END_Program(){
 void ABORT_Program(uint8_t error){
 
   // PR_THRESHOLD is an active state too (PID keeps driving the heater) - aborts must work there as well
-  if(Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED || Program_run_state==PR_THRESHOLD){
+  if(program_is_active(Program_run_state)){
     Program_error=error;
     DBG dbgLog(LOG_INFO,"[PRG] Aborting program with error: %d\n",Program_error);
     END_Program();
     Program_run_state=PR_ABORTED;
     //Program_run_start=0;
-    START_Alarm();
+    START_Alarm(error);
   }
 }
 
@@ -411,12 +397,12 @@ static boolean is_it_dwell=false;
         DBG dbgLog(LOG_DEBUG,"[PRG] Next step:%d Start step:%d Togo:%d Run_step:%d/%d Set_temp:%.3f\n",next_step_end,step_start,Program_run[Program_run_step].togo,Program_run_step,Program_run_size,set_temp);
         
         if(Program_run_step>0){ // is this a next step?
-          temp_incr=(float)(Program_run[Program_run_step].temp-Program_run[Program_run_step-1].temp)/(Program_run[Program_run_step].togo*60);
+          temp_incr=ramp_rate_per_s(Program_run[Program_run_step-1].temp,Program_run[Program_run_step].temp,Program_run[Program_run_step].togo);
           DBG dbgLog(LOG_DEBUG,"[PRG] temp_inc:%f Step_temp:%d Step-1_temp:%d\n",temp_incr,Program_run[Program_run_step].temp,Program_run[Program_run_step-1].temp);
         }else{      // or this is teh first one?
           DBG dbgLog(LOG_DEBUG,"[DBG] First step.\n");
           set_temp=kiln_temp;
-          temp_incr=(float)(Program_run[Program_run_step].temp-kiln_temp)/(Program_run[Program_run_step].togo*60);
+          temp_incr=ramp_rate_per_s(kiln_temp,Program_run[Program_run_step].temp,Program_run[Program_run_step].togo);
         }
         Program_recalculate_ETA(false);   // recalculate ETA for normal step
       }else{
@@ -441,12 +427,19 @@ static boolean is_it_dwell=false;
 //
 void START_Program(){
 
-  if(Program_run_state==PR_NONE || Program_run_state==PR_PAUSED) return; // check if program is ready (we can start also from ended,failed etc,) and not paused
+  // Needs a loaded program, not already active (pause/resume is separate) and no latched alarm (acknowledge first)
+  if(!start_allowed(Program_run_state, Alarm.latched)){
+    DBG dbgLog(LOG_INFO,"[PRG] Start refused - state:%d alarm latched:%d\n",(int)Program_run_state,(int)Alarm.latched);
+    return;
+  }
   
   DBG dbgLog(LOG_INFO,"[PRG] Starting new program!");
   Program_run_state=PR_RUNNING;
   Program_start_temp=kiln_temp;
   Energy_Usage=0;
+#ifdef ENERGY_MON_PIN
+  CT_Low_Warnings=0;
+#endif
   Program_error=0;
   TempA_errors=TempB_errors=0;  // Reset temperature errors
   Reset_Runaway_Check();
@@ -456,7 +449,7 @@ void START_Program(){
   KilnPID.SetTunings(Prefs[PRF_PID_KP].value.vfloat,Prefs[PRF_PID_KI].value.vfloat,Prefs[PRF_PID_KD].value.vfloat,Prefs[PRF_PID_POE].value.uint8); // set actual PID parameters
   Program_run_start=time(NULL);
   Program_calculate_steps(true);
-  windowStartTime=millis();
+  HeaterWindow.begin(millis());
 
   //tell the PID to range between 0 and the full window size/PID_WINDOW_DIVIDER. It's divided by 100 (default value of PID_WINDOW_DIVIDER) to have minimal window size faster above 1/25s - so SSR will be able to switch (zero switch)
   KilnPID.SetOutputLimits(0, Prefs[PRF_PID_WINDOW].value.uint16/PID_WINDOW_DIVIDER);
@@ -471,54 +464,39 @@ void START_Program(){
 }
 
 
-// Thermal runaway / heating failure detection (Thermal_Runaway preference, minutes, 0 = disabled).
-// While the controller is trying to heat (set temperature 5C+ above kiln temperature), the kiln must gain
-// another 5C within the window - otherwise abort. Catches failed elements, a dislodged thermocouple
-// (reads low while heater runs at 100%) and an open contactor/relay.
+// Thermal runaway / heating failure detection - logic in src/kiln/kiln_safety.cpp (RunawayDetector)
 //
-#define RUNAWAY_MIN_DELTA 5.0   // C - set_temp must be this much above kiln_temp to count as "heating"
-#define RUNAWAY_MIN_RISE  5.0   // C - required rise within the window
-static uint32_t Runaway_start_ms=0;  // 0 = window not running
-static double Runaway_base_temp=0;
+static RunawayDetector Runaway;
 
 void Reset_Runaway_Check(){
-  Runaway_start_ms=0;
-  Runaway_base_temp=0;
+  Runaway.reset();
 }
 
 void Thermal_Runaway_Check(){
 uint16_t window_min=Prefs[PRF_THERMAL_RUN].value.uint16;
-uint32_t now=millis();
 
-  if(!window_min){ Reset_Runaway_Check(); return; }   // feature disabled
-
-  if(set_temp - kiln_temp >= RUNAWAY_MIN_DELTA){       // we are asking for heat
-    if(!Runaway_start_ms){                             // start new window
-      Runaway_start_ms=now;
-      Runaway_base_temp=kiln_temp;
-    }else if(kiln_temp >= Runaway_base_temp+RUNAWAY_MIN_RISE){   // making progress - restart window from here
-      Runaway_start_ms=now;
-      Runaway_base_temp=kiln_temp;
-    }else if(now-Runaway_start_ms > (uint32_t)window_min*60000UL){
-      DBG dbgLog(LOG_ERR,"[PRG] Safety check failed - no %.0fC rise in %d min while heating (kiln:%.1f set:%.1f)\n",RUNAWAY_MIN_RISE,window_min,kiln_temp,set_temp);
-      ABORT_Program(PR_ERR_THERMAL_RUNAWAY);
-    }
-  }else Reset_Runaway_Check();                        // at/above setpoint, dwell reached or cooling - nothing to watch
+  if(Runaway.update(millis(),set_temp,kiln_temp,window_min)){
+    DBG dbgLog(LOG_ERR,"[PRG] Safety check failed - no %.0fC rise in %d min while heating (kiln:%.1f set:%.1f)\n",RUNAWAY_MIN_RISE,window_min,kiln_temp,set_temp);
+    ABORT_Program(PR_ERR_THERMAL_RUNAWAY);
+  }
 }
 
 
 // Check all possible safety measures - if something is wrong - abort
 //
 void SAFETY_Check(){
+LimitResult lim;
+
   Thermal_Runaway_Check();
-  if(kiln_temp<Prefs[PRF_MIN_TEMP].value.uint8){
+  lim=check_limits(kiln_temp,case_temp,Prefs[PRF_MIN_TEMP].value.uint8,Prefs[PRF_MAX_TEMP].value.uint16,Prefs[PRF_MAX_HOUSING_TEMP].value.uint16);
+  if(lim.too_cold){
     DBG dbgLog(LOG_ERR,"[PRG] Safety check failed - MIN temperature < %d\n",Prefs[PRF_MIN_TEMP].value.uint8);
     ABORT_Program(PR_ERR_TOO_COLD);
-  }else if(kiln_temp>Prefs[PRF_MAX_TEMP].value.uint16){
+  }else if(lim.too_hot){
     DBG dbgLog(LOG_ERR,"[PRG] Safety check failed - MAX temperature > %d\n",Prefs[PRF_MAX_TEMP].value.uint16);
     ABORT_Program(PR_ERR_TOO_HOT);  
   }
-  if(case_temp>Prefs[PRF_MAX_HOUSING_TEMP].value.uint16){
+  if(lim.housing_too_hot){
     DBG dbgLog(LOG_ERR,"[PRG] Safety check failed - MAX housing temperature > %d\n",Prefs[PRF_MAX_HOUSING_TEMP].value.uint16);
     ABORT_Program(PR_ERR_TOO_HOT_HOUSING);
   }
@@ -540,6 +518,16 @@ uint32_t now;
 
     esp_task_wdt_reset();   // feed watchdog - if this loop hangs, ESP32 resets and heater outputs go OFF
     now = millis();
+#ifdef BENCH_TEST_HANG_AFTER_S
+    { static uint32_t active_since=0;   // bench test: simulate a hung control loop (see PIDKiln.h)
+      if(!program_is_active(Program_run_state)) active_since=0;
+      else if(!active_since) active_since=now;
+      else if(now-active_since > BENCH_TEST_HANG_AFTER_S*1000UL){
+        DBG dbgLog(LOG_ERR,"[PRG] !!! BENCH TEST: hanging control loop now (SSR1=%d EMR=%d)\n",digitalRead(SSR1_RELAY_PIN),digitalRead(EMR_RELAY_PIN));
+        for(;;){}    // outputs frozen as they are - heartbeat stops, task watchdog resets after CONTROL_WDT_TIMEOUT_MS
+      }
+    }
+#endif
  
     // Interrupts triggered ones per second
     // 
@@ -548,11 +536,8 @@ uint32_t now;
       // Update temperature readout
       Update_TemperatureA();
 
-      // Check if there is Alarm ON - if so, lower time and call STOP
-      if(ALARM_countdown>0){
-        if(ALARM_countdown<=1) STOP_Alarm();
-        ALARM_countdown--;
-      }
+      // Alarm output follows the latch (re-asserted every second; only ACK_Alarm() clears it)
+      digitalWrite(ALARM_PIN, Alarm.latched ? HIGH : LOW);
 
       // Do slow stuff every 10th second - cnt1=[0..9]
       //
@@ -564,14 +549,19 @@ uint32_t now;
       }
 #endif
 #ifdef ENERGY_MON_PIN
-      if(cnt1==4){
-        Read_Energy_INPUT();
+      // CT saw current while the heater is commanded OFF (Power_Loop sets this every 500 ms while it persists)
+      if(CT_Fault==CT_CURRENT_WHEN_OFF){
+        CT_Fault=CT_OK;
+        if(program_is_active(Program_run_state) || !Alarm.latched)
+          DBG dbgLog(LOG_ERR,"[PRG] !!! Heater current %.1f A while commanded OFF - welded contactor or wiring fault\n",(float)CT_Irms);
+        if(program_is_active(Program_run_state)) ABORT_Program(PR_ERR_CURRENT_WHEN_OFF);   // opens the safety contactor
+        else START_Alarm(PR_ERR_CURRENT_WHEN_OFF);   // idle and still current: both contactors / wiring - hardware must act
       }
 #endif
       // Do Main view screen refreshing if there is a program and if it's running
       if(LCD_State==SCR_MAIN_VIEW && Program_run_size && LCD_Main==MAIN_VIEW1) LCD_display_mainv1();
 
-      if(Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED || Program_run_state==PR_THRESHOLD){
+      if(program_is_active(Program_run_state)){
         // Do all the program recalc
         Program_calculate_steps();
 
@@ -580,21 +570,23 @@ uint32_t now;
         }else if(cnt1==9){
           cnt1=0;
           if(LCD_Main==MAIN_VIEW2 && (Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED)) LCD_display_mainv2();
-          DBG dbgLog(LOG_INFO,"[PRG] Pid_out RAW:%.2f Pid_out:%.2f Now-window:%d WindowSize:%d Prg_state:%d\n",pid_out,pid_out*PID_WINDOW_DIVIDER,(now - windowStartTime), Prefs[PRF_PID_WINDOW].value.uint16, (byte)Program_run_state);
+          DBG dbgLog(LOG_INFO,"[PRG] Pid_out RAW:%.2f Pid_out:%.2f Now-window:%d WindowSize:%d Prg_state:%d\n",pid_out,pid_out*PID_WINDOW_DIVIDER,(now - HeaterWindow.start_ms), Prefs[PRF_PID_WINDOW].value.uint16, (byte)Program_run_state);
         }
        }
     }
 
     // Do the PID stuff
-    if(Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED || Program_run_state==PR_THRESHOLD){
+    if(program_is_active(Program_run_state)){
       KilnPID.Compute();
 
-      if (now - windowStartTime > Prefs[PRF_PID_WINDOW].value.uint16){ //time to shift the Relay Window
-        windowStartTime += Prefs[PRF_PID_WINDOW].value.uint16;
-      }
-      if (pid_out*PID_WINDOW_DIVIDER > now - windowStartTime) Enable_SSR();
+      if (HeaterWindow.update(now, Prefs[PRF_PID_WINDOW].value.uint16, pid_out*PID_WINDOW_DIVIDER, RELAY_MIN_PULSE_MS)) Enable_SSR();
       else Disable_SSR();
     }
+
+    // Heartbeat for the external hardware watchdog - keep this the LAST thing in the iteration, so it only
+    // toggles when everything above ran. Stops (LOW) as soon as the program is no longer active.
+    digitalWrite(HEARTBEAT_PIN, ControlHeartbeat.update(millis(),program_is_active(Program_run_state),HEARTBEAT_HALF_PERIOD_MS) ? HIGH : LOW);
+
     //yield();
     vTaskDelay(10); // This should enable to run other tasks on this core
   }

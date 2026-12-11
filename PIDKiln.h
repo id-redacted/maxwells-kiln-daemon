@@ -1,6 +1,10 @@
 #include <PID_v1.h>
 #include <Syslog.h>
 
+// Plain C++ core (state/error enums, safety logic) - shared with the native unit tests in test/
+#include "src/kiln/kiln_types.h"
+#include "src/kiln/kiln_safety.h"
+
 /* 
 ** Some definitions - usually you should not edit this, but you may want to
 */
@@ -20,17 +24,60 @@ const int MAX_Prog_File_Size=10240;  // maximum file size (bytes) that can be up
 
 #define EMR_RELAY_PIN 21
 #define SSR1_RELAY_PIN 19
+// Shortest ON or OFF period of the heater output (ms). A mechanical contactor needs ~20-50 ms to pull in and should
+// not be pulsed for a few ms (chatter, arcing). PID outputs below this give no pulse; OFF gaps below it are skipped.
+// Set 0 only if SSR1 drives an SSR directly.
+#define RELAY_MIN_PULSE_MS 1000
 //#define SSR2_RELAY_PIN 22   // if you want to use additional SSR for second heater, uncoment this
 
-// MAX31855 variables/defs
-#define MAXCS1  27    // for hardware SPI - HSPI (MOSI-13, MISO-12, CLK-14) - 1st device CS-27
-#define MAXCS2  15    // same SPI - 2nd device CS-15 (comment out if no second thermocouple)
+// Thermocouple converters on HSPI (MOSI-13, MISO-12, CLK-14). A = kiln, B = housing (optional).
+#define MAXCS1  27    // CS of thermocouple A (kiln)
+#define MAXCS2  15    // CS of thermocouple B (housing) - comment out if no second thermocouple
+#define HSPI_SCK  14
+#define HSPI_MISO 12  // strapping pin - see CLAUDE.md
+#define HSPI_MOSI 13
 
-// If you have power meter - uncoment this
-//#define ENERGY_MON_PIN 33       // if you don't use - comment out
+// MAX31856 (default): thermocouple type set here, fault register, mains-frequency rejection, open-circuit detection.
+// Comment TC_CHIP_MAX31856 out for the legacy MAX31855 boards (type K only, fixed by the chip).
+#define TC_CHIP_MAX31856
+// Thermocouple TYPE - must match the probe. A wrong type gives a WRONG TEMPERATURE with no error: a type N probe read
+// as type K shows ~135 C too LOW at 1200 C, and the kiln overfires. Check the probe label/wire colours.
+// Compile-time on purpose: it can't be changed by a config file or the web page. Logged at boot and in every firing log.
+#define TC_A_TYPE 'K'   // kiln:    'K' or 'N' (or 'S'/'R' for platinum probes)
+#define TC_B_TYPE 'K'   // housing
+#define TC_MAINS_HZ 60  // 60 or 50 - the MAX31856 notch filter
+static_assert(tc_type_code(TC_A_TYPE)!=0xFF && tc_type_code(TC_B_TYPE)!=0xFF, "TC_A_TYPE / TC_B_TYPE must be a thermocouple type letter");
+static_assert(TC_MAINS_HZ==50 || TC_MAINS_HZ==60, "TC_MAINS_HZ must be 50 or 60");
 
-#define ALARM_PIN 26        // Pin goes high on abort
-uint16_t ALARM_countdown=0; // countdown in seconds to stop alarm
+// Current transformer (CT clamp, e.g. SCT-013-030/-050, voltage output) on ONE heater leg, biased to mid-supply
+// (~1.65 V) by a divider + capacitor. Used for the welded-contactor / low-current checks and energy logging.
+// GPIO33 = ADC1 (works with WiFi on). Without a CT and bias circuit the pin floats and the "current while OFF" check
+// will (correctly) refuse to trust it - comment ENERGY_MON_PIN out only if there is no CT at all.
+#define ENERGY_MON_PIN 33
+#define CT_AMPS_PER_VOLT 30.0   // A per V RMS of your CT (SCT-013-030: 30, SCT-013-050: 50)
+#define MAINS_HZ 60             // the CT is sampled over 2 whole mains cycles
+#define MAINS_VOLTAGE 240       // for energy logging only
+#define CT_PERIOD_MS 500        // one current measurement every 500 ms
+#define CT_OFF_MAX_A 2.0        // more than this while commanded OFF = welded contactor -> abort/alarm. Not a pref on purpose.
+#define CT_SETTLE_MS 500        // ignore readings this close to an output change (contactor travel, measurement window)
+#define CT_CONFIRM 3            // readings in a row before acting
+
+#define ALARM_PIN 26        // HIGH while the alarm is latched (any abort, abnormal reset) - until a human acknowledges it
+
+// Heartbeat for the EXTERNAL hardware watchdog (retriggerable monostable / charge pump) whose relay is in series
+// with the safety contactor coil. Toggles at 10 Hz only while a program is active and the control loop is running;
+// LOW otherwise. GPIO25: free, output-capable, not a strapping pin. Needs a pull-down like the relay pins.
+#define HEARTBEAT_PIN 25
+#define HEARTBEAT_HALF_PERIOD_MS 50
+
+// BENCH TEST ONLY - never in firmware that drives a kiln. If defined, the control loop hangs (spins forever without
+// feeding anything) after a program has been active for this many seconds, to test the heartbeat watchdog and the
+// task watchdog: uncomment here (or add -DBENCH_TEST_HANG_AFTER_S=60 to build_flags) for a bench build.
+//#define BENCH_TEST_HANG_AFTER_S 60
+#ifdef BENCH_TEST_HANG_AFTER_S
+#warning "BENCH_TEST_HANG_AFTER_S is defined - this firmware deliberately hangs the control loop. Bench use only."
+#endif
+AlarmLatch Alarm;           // alarm latch - see src/kiln/kiln_safety.h
 
 /*
 ** Control task scheduling and watchdog
@@ -54,7 +101,8 @@ uint16_t ALARM_countdown=0; // countdown in seconds to stop alarm
 double int_temp=20, kiln_temp=20, case_temp=20;
 double set_temp, pid_out;
 float temp_incr=0;
-uint32_t windowStartTime;
+RelayWindow HeaterWindow;   // time-proportioned heater output - see src/kiln/kiln_safety.h
+Heartbeat ControlHeartbeat; // external watchdog heartbeat - see src/kiln/kiln_safety.h
 #define PID_WINDOW_DIVIDER 1
 
 //Specify the links and initial tuning parameters
@@ -147,39 +195,9 @@ uint16_t Program_start_temp=0;    // temperature on start of the program
 uint8_t Program_error=0;          // if program finished with errors - remember number
 byte TempA_errors=0,TempB_errors=0; // how many temperature read errors we have skipped
 
-typedef enum { // program menu positions
-  PR_NONE,
-  PR_READY,
-  PR_RUNNING,
-  PR_PAUSED,
-  PR_ABORTED,
-  PR_ENDED,
-  PR_THRESHOLD,
-  PR_end
-} PROGRAM_RUN_STATE;
 PROGRAM_RUN_STATE Program_run_state=PR_NONE; // running program state
 const char *Prog_Run_Names[] = {"unknown","Ready","Running","Paused","Aborted","Ended","Waiting"};
 
-/* 
-**  Program errors:
-*/
-typedef enum {
-  PR_ERR_FILE_LOAD,       // failed to load file
-  PR_ERR_TOO_LONG_LINE,   // program line too long (there is error probably in the line - it should be max. 1111:1111:1111 - so 14 chars, if there where more PIDKiln will throw error without checking why
-  PR_ERR_BAD_CHAR,        // not allowed character in program (only allowed characters are numbers and separator ":")
-  PR_ERR_TOO_HOT,         // exceeded max temperature defined in MAX_Temp
-  PR_ERR_TOO_COLD,        // temperature redout below MIN_Temp
-  PR_ERR_TOO_HOT_HOUSING, // housing temperature exceeded
-  PR_ERR_MAX31A_NC,       // MAX31855 A not connected
-  PR_ERR_MAX31A_INT_ERR,  // failed to read MAX31855 internal temperature on kiln
-  PR_ERR_MAX31A_KPROBE,   // failed to read K-probe temperature on kiln
-  PR_ERR_MAX31B_NC,       // MAX31855 B not connected
-  PR_ERR_MAX31B_INT_ERR,  // failed to read MAX31855 internal temperature on case
-  PR_ERR_MAX31B_KPROBE,   // failed to read K-probe temperature on case
-  PR_ERR_USER_ABORT,      // user aborted
-  PR_ERR_THERMAL_RUNAWAY, // heating requested but temperature did not rise within Thermal_Runaway minutes (failed element, dislodged thermocouple)
-  PR_ERR_end
-} PROGRAM_ERROR_STATE;
 
 /*
 ** Filesystem definintions
@@ -267,6 +285,7 @@ typedef enum { // program menu positions
   PRF_THERMAL_RUN,
   PRF_ALARM_TIMEOUT,
   PRF_ERROR_GRACE_COUNT,
+  PRF_CT_ON_MIN,
 
   PRF_DBG_SERIAL,
   PRF_DBG_SYSLOG,
@@ -283,7 +302,7 @@ const char *PrefsName[]={
 "NTP_Server1","NTP_Server2","NTP_Server3","GMT_Offset_sec","Daylight_Offset_sec","Initial_Date","Initial_Time",
 "PID_Window","PID_Kp","PID_Ki","PID_Kd","PID_POE","PID_Temp_Threshold",
 "LOG_Window","LOG_Files_Limit",
-"MIN_Temperature","MAX_Temperature","MAX_Housing_Temperature","Thermal_Runaway","Alarm_Timeout","MAX31855_Error_Grace_Count",
+"MIN_Temperature","MAX_Temperature","MAX_Housing_Temperature","Thermal_Runaway","Alarm_Timeout","MAX31855_Error_Grace_Count","CT_On_Min_Current",
 "DBG_Serial","DBG_Syslog","DBG_Syslog_Srv","DBG_Syslog_Port",
 };
 

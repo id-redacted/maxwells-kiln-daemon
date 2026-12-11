@@ -168,7 +168,7 @@
 	<label for="PID_Window"> PID Window size (ms) </label>
       </div>
       <div class="col-75">
-	<input type="number" name="PID_Window" min="1" max="9999" value="~PID_Window~" size="5" title="Time window used to recalculate PID parameters">ms
+	<input type="number" name="PID_Window" min="1000" max="65535" value="~PID_Window~" size="5" title="Time-proportioning window: at most one contactor close/open per window. 20000-30000 for contactors. Scale Kp/Ki/Kd with it.">ms
       </div>
      </div>
      <div class="row">
@@ -254,14 +254,6 @@
       </div>
       <div class="col-75">
 	<input type="number" name="MAX_Housing_Temperature" min="10" max="250" value="~MAX_Housing_Temperature~" size="4" title="Maximum allowed housing temperature in normal condition, if above, assume insulation failure">&#176;C
-      </div>
-     </div>
-     <div class="row">
-      <div class="col-25">
-	<label for="Alarm_Timeout"> Alarm timeout </label>
-      </div>
-      <div class="col-75">
-	<input type="number" name="Alarm_Timeout" min="0" max="3600" value="~Alarm_Timeout~" size="4" title="How many seconds alarm should be on after program ends or error">s
       </div>
      </div>
      <div class="row">

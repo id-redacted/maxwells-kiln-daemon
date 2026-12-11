@@ -48,6 +48,7 @@ void button_Short_Press(){
   else if(LCD_State==SCR_PROGRAM_DELETE) LCD_Display_program_delete(0,1);
   else if(LCD_State==SCR_PROGRAM_FULL) LCD_Display_program_summary(0,1);
   else if(LCD_State==SCR_QUICK_PROGRAM) LCD_Display_quick_program(0,2);
+  else if(LCD_State==SCR_MAIN_VIEW && !Program_run_size && Alarm.latched){ ACK_Alarm(); LCD_display_main_view(); }  // e.g. after an abnormal reset
   else LCD_display_menu();  // if pressed something else - go back to menu
 }
 

@@ -1,0 +1,57 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.platformio
+            .pio/libdeps
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+
+      - name: Install PlatformIO (pinned)
+        run: pip install platformio==6.2.0
+
+      - name: No bench-test hooks enabled
+        run: |
+          if grep -rnE '^\s*#define\s+BENCH_TEST_' --include='*.h' --include='*.ino' --include='*.cpp' . ; then
+            echo "::error::A BENCH_TEST_ define is enabled - that firmware deliberately breaks safety behaviour"; exit 1
+          fi
+          if grep -n 'BENCH_TEST' platformio.ini ; then echo "::error::BENCH_TEST flag in platformio.ini"; exit 1; fi
+
+      - name: Unit tests (host)
+        run: pio test -e native
+
+      - name: Build firmware
+        run: pio run -e wrover
+
+      - name: Build SPIFFS image
+        run: pio run -e wrover -t buildfs
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: firmware-${{ github.sha }}
+          path: |
+            .pio/build/wrover/firmware.bin
+            .pio/build/wrover/firmware.factory.bin
+            .pio/build/wrover/spiffs.bin
+            .pio/build/wrover/firmware.elf
+          retention-days: 30

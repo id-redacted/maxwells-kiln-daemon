@@ -8,6 +8,10 @@
 #include <U8g2lib.h>
 #include <Update.h>
 
+// Web templates in data/ use '~' placeholders. The library must be compiled with the same character
+// (platformio.ini passes -DTEMPLATE_PLACEHOLDER='~' globally; Arduino IDE needs it in build flags - see README).
+static_assert(TEMPLATE_PLACEHOLDER == '~', "ESPAsyncWebServer must be built with -DTEMPLATE_PLACEHOLDER='~'");
+
 // Other variables
 //
 String template_str;  // Stores template pareser output
@@ -602,10 +606,12 @@ int params = request->params();
         else START_Program();
       }else if(p->name().equalsIgnoreCase("prog_pause") && Program_run_state==PR_RUNNING){
         PAUSE_Program();
-      }else if(p->name().equalsIgnoreCase("prog_end") && (Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED || Program_run_state==PR_THRESHOLD)){
+      }else if(p->name().equalsIgnoreCase("prog_end") && program_is_active(Program_run_state)){
         END_Program();
       }else if(p->name().equalsIgnoreCase("prog_abort")){
         ABORT_Program(PR_ERR_USER_ABORT);
+      }else if(p->name().equalsIgnoreCase("alarm_ack")){
+        ACK_Alarm();
       }
     }
   }
@@ -630,6 +636,7 @@ struct tm timeinfo, *tmm;
       if(temp_incr==0) strcpy(str,"Dwell");
       else strcpy(str,"Running");
     }else strcpy(str,Prog_Run_Names[Program_run_state]);
+    if(Alarm.latched) return String(Program_run_step+1)+" of "+String(Program_run_size)+" - "+String(str)+" - ALARM (error "+String(Alarm.reason)+") - acknowledge to restart";
     return String(Program_run_step+1)+" of "+String(Program_run_size)+" - "+String(str);
   }
   else if(var=="CURR_TIME"){

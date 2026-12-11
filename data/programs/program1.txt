@@ -9,4 +9,4 @@
 360:180:20
 600:100:30 # You can even comment each line
 970:120:50
-600:90:0 # But in program you can use only numbers and : sign. Max value for temperature is 1350C
+600:90:0 # But in program you can use only numbers and : sign. Max value for temperature is MAX_Temperature (default 1260C)

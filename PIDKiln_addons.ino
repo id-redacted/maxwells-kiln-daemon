@@ -2,25 +2,79 @@
 ** Function for relays (SSR, EMR) and temperature sensors
 **
 */
-#include <MAX31855.h>
-
-// Initialize SPI and MAX31855
 SPIClass *ESP32_SPI = new SPIClass(HSPI);
-MAX31855 ThermocoupleA(MAXCS1);
 
-// If we have defines power meter pins
+#ifdef TC_CHIP_MAX31856
+/*
+** MAX31856 driver - register level, no library. The decoding and checks are in src/kiln (decode_max31856).
+** Continuous conversion (~100 ms at 60 Hz), so a read never waits.
+*/
+#define MAX31856_SPI SPISettings(1000000, MSBFIRST, SPI_MODE1)
+#define MAX31856_CR1_EXPECTED(type) ((uint8_t)tc_type_code(type))   // 1 sample (no averaging) + type
+
+void MAX31856_write(uint8_t cs, uint8_t reg, uint8_t val){
+  ESP32_SPI->beginTransaction(MAX31856_SPI);
+  digitalWrite(cs, LOW);
+  ESP32_SPI->transfer(reg | 0x80);
+  ESP32_SPI->transfer(val);
+  digitalWrite(cs, HIGH);
+  ESP32_SPI->endTransaction();
+}
+
+// All 16 registers in one transaction - configuration, temperatures and faults from one consistent snapshot
+void MAX31856_read_all(uint8_t cs, uint8_t regs[16]){
+  ESP32_SPI->beginTransaction(MAX31856_SPI);
+  digitalWrite(cs, LOW);
+  ESP32_SPI->transfer(0x00);
+  for(uint8_t i=0;i<16;i++) regs[i]=ESP32_SPI->transfer(0xFF);
+  digitalWrite(cs, HIGH);
+  ESP32_SPI->endTransaction();
+}
+
+void MAX31856_setup(uint8_t cs, char type){
+  pinMode(cs, OUTPUT);
+  digitalWrite(cs, HIGH);
+  MAX31856_write(cs, 0x00, MAX31856_CR0_EXPECTED(TC_MAINS_HZ) & 0x7F);   // stop conversions - filter may only change then
+  MAX31856_write(cs, 0x01, MAX31856_CR1_EXPECTED(type));
+  MAX31856_write(cs, 0x09, 0x00);                                       // no cold-junction offset
+  MAX31856_write(cs, 0x00, MAX31856_CR0_EXPECTED(TC_MAINS_HZ) | MAX31856_CR0_FAULTCLR);   // start, clear faults
+}
+
+// Read one MAX31856. Returns the decoded reading; logs any fault.
+TcReading MAX31856_read(uint8_t cs, char type, const char *name){
+  uint8_t regs[16];
+  MAX31856_read_all(cs, regs);
+  TcReading t=decode_max31856(regs, MAX31856_CR0_EXPECTED(TC_MAINS_HZ), MAX31856_CR1_EXPECTED(type));
+  if(t.status==TC_NO_CHIP){
+    DBG dbgLog(LOG_ERR,"[ADDONS] MAX31856 for %s did not respond or lost its configuration (CR0=0x%02X CR1=0x%02X, expected 0x%02X 0x%02X)\n",
+      name, regs[0], regs[1], MAX31856_CR0_EXPECTED(TC_MAINS_HZ), MAX31856_CR1_EXPECTED(type));
+  }else if(t.status==TC_FAULT){
+    char txt[64];
+    max31856_fault_text(t.sr, txt, sizeof(txt));
+    DBG dbgLog(LOG_ERR,"[ADDONS] %s fault 0x%02X: %s%s\n", name, t.sr, txt, (t.sr & 0x01) ? " - thermocouple open/not connected" : "");
+  }
+  return t;
+}
+#else
+#include <MAX31855.h>
+MAX31855 ThermocoupleA(MAXCS1);
+#endif
+
+// Current transformer - see ENERGY_MON_PIN in PIDKiln.h. One reader (Power_Loop task); checks in src/kiln (CurrentCheck).
 #ifdef ENERGY_MON_PIN
-#include <EmonLib.h>
-#define ENERGY_MON_AMPS 30        // how many amps produces 1V on your meter (usualy with voltage output meters it's their max value).
-#define EMERGY_MON_VOLTAGE 230    // what is your mains voltage
-#define ENERGY_IGNORE_VALUE 0.4   // if measured current is below this - ignore it (it's just noise)
-EnergyMonitor emon1;
+#define ENERGY_IGNORE_VALUE 0.4   // A - below this counts as 0 for energy logging (noise)
+volatile float CT_Irms=0;                 // last measured heater current (A)
+volatile uint8_t CT_Fault=CT_OK;          // set by Power_Loop, handled (abort/alarm) in Program_Loop
+uint16_t CT_Low_Warnings=0;               // low-current-while-ON warnings in the current program
+static CurrentCheck CT_Check;
 #endif
 uint16_t Energy_Wattage=0;        // keeping present power consumtion in Watts
-double Energy_Usage=0;            // total energy used (Watt/time)
+double Energy_Usage=0;            // total energy used (Wh)
+bool EMR_On=false;                        // safety contactor commanded ON
+volatile uint32_t Heater_cmd_changed_ms=0;// last change of (SSR_On && EMR_On) or either output - for the CT settle time
 
 // If you have second thermoucouple
-#ifdef MAXCS2
+#if defined(MAXCS2) && !defined(TC_CHIP_MAX31856)
 MAX31855 ThermocoupleB(MAXCS2);
 #endif
 
@@ -35,6 +89,7 @@ void Enable_SSR(){
     digitalWrite(SSR2_RELAY_PIN, HIGH);
 #endif
     SSR_On=true;
+    Heater_cmd_changed_ms=millis();
   }
 }
 
@@ -45,15 +100,18 @@ void Disable_SSR(){
     digitalWrite(SSR2_RELAY_PIN, LOW);
 #endif
     SSR_On=false;
+    Heater_cmd_changed_ms=millis();
   }
 }
 
 void Enable_EMR(){
   digitalWrite(EMR_RELAY_PIN, HIGH);
+  if(!EMR_On){ EMR_On=true; Heater_cmd_changed_ms=millis(); }
 }
 
 void Disable_EMR(){
   digitalWrite(EMR_RELAY_PIN, LOW);
+  if(EMR_On){ EMR_On=false; Heater_cmd_changed_ms=millis(); }
 }
 
 void print_bits(uint32_t raw){
@@ -66,6 +124,62 @@ void print_bits(uint32_t raw){
 Serial.println();
 }
 
+
+#ifdef TC_CHIP_MAX31856
+// ThermocoupleA (kiln) temperature readout - MAX31856. Same error handling as the MAX31855 version below:
+// no chip / lost configuration -> immediate abort; thermocouple faults -> error-grace counter, stale kiln_temp kept.
+//
+void Update_TemperatureA(){
+  TcReading t=MAX31856_read(MAXCS1, TC_A_TYPE, "ThermocoupleA");
+
+  if(t.status==TC_NO_CHIP){
+    ABORT_Program(PR_ERR_MAX31A_NC);
+    return;
+  }
+  if(t.status==TC_FAULT){
+    if(!grace_on_error(TempA_errors,Prefs[PRF_ERROR_GRACE_COUNT].value.uint8)){
+      DBG dbgLog(LOG_ERR,"[ADDONS] ThermocoupleA had an error but we are still below grace threshold - continue. Error %d of %d\n",TempA_errors,Prefs[PRF_ERROR_GRACE_COUNT].value.uint8);
+    }else{
+      ABORT_Program(PR_ERR_MAX31A_INT_ERR);
+    }
+    return;
+  }
+
+  int_temp = (int_temp+t.cj_c)/2;
+  kiln_temp=(kiln_temp*0.9+t.tc_c*0.1);    // We try to make bigger hysteresis
+  grace_on_ok(TempA_errors);  // Lower errors count after proper readout
+
+  DBG dbgLog(LOG_DEBUG, "[ADDONS] Temperature sensor A readout: Internal temp = %.1f \t Last temp = %.1f \t Average kiln temp = %.1f\n", int_temp, t.tc_c, kiln_temp);
+}
+
+#ifdef MAXCS2
+// ThermocoupleB (housing) temperature readout - MAX31856
+//
+void Update_TemperatureB(){
+  TcReading t=MAX31856_read(MAXCS2, TC_B_TYPE, "ThermocoupleB");
+
+  if(t.status==TC_NO_CHIP){
+    ABORT_Program(PR_ERR_MAX31B_NC);
+    return;
+  }
+  if(t.status==TC_FAULT){
+    if(!grace_on_error(TempB_errors,Prefs[PRF_ERROR_GRACE_COUNT].value.uint8)){
+      DBG dbgLog(LOG_ERR,"[ADDONS] ThermocoupleB had an error but we are still below grace threshold - continue. Error %d of %d\n",TempB_errors,Prefs[PRF_ERROR_GRACE_COUNT].value.uint8);
+    }else{
+      ABORT_Program(PR_ERR_MAX31B_INT_ERR);
+    }
+    return;
+  }
+
+  int_temp = (int_temp+t.cj_c)/2;
+  case_temp=(case_temp*0.8+t.tc_c*0.2);    // We try to make bigger hysteresis
+  grace_on_ok(TempB_errors);  // Lower errors count after proper readout
+
+  DBG dbgLog(LOG_DEBUG,"[ADDONS] Temperature sensor B readout: Internal temp = %.1f \t Last temp = %.1f \t Average case temp = %.1f\n", int_temp, t.tc_c, case_temp);
+}
+#endif
+
+#else  // legacy MAX31855
 
 // ThermocoupleA temperature readout
 //
@@ -101,8 +215,7 @@ double kiln_tmp1;
         DBG dbgLog(LOG_ERR,"[ADDONS] ThermocoupleA unknown error, check spi cable\n");
         break;
     }
-    if(TempA_errors<Prefs[PRF_ERROR_GRACE_COUNT].value.uint8){
-      TempA_errors++;
+    if(!grace_on_error(TempA_errors,Prefs[PRF_ERROR_GRACE_COUNT].value.uint8)){
       DBG dbgLog(LOG_ERR,"[ADDONS] ThermocoupleA had an error but we are still below grace threshold - continue. Error %d of %d\n",TempA_errors,Prefs[PRF_ERROR_GRACE_COUNT].value.uint8);
     }else{
       ABORT_Program(PR_ERR_MAX31A_INT_ERR);
@@ -116,7 +229,7 @@ double kiln_tmp1;
   kiln_tmp1 = ThermocoupleA.getTemperature(raw);
   kiln_temp=(kiln_temp*0.9+kiln_tmp1*0.1);    // We try to make bigger hysteresis
 
-  if(TempA_errors>0) TempA_errors--;  // Lower errors count after proper readout
+  grace_on_ok(TempA_errors);  // Lower errors count after proper readout
   
   DBG dbgLog(LOG_DEBUG, "[ADDONS] Temperature sensor A readout: Internal temp = %.1f \t Last temp = %.1f \t Average kiln temp = %.1f\n", int_temp, kiln_tmp1, kiln_temp); 
 }
@@ -156,8 +269,7 @@ double case_tmp1;
         DBG dbgLog(LOG_ERR,"[ADDONS] ThermocoupleB unknown error, check spi cable\n");
         break;
     }
-    if(TempB_errors<Prefs[PRF_ERROR_GRACE_COUNT].value.uint8){
-      TempB_errors++;
+    if(!grace_on_error(TempB_errors,Prefs[PRF_ERROR_GRACE_COUNT].value.uint8)){
       DBG dbgLog(LOG_ERR,"[ADDONS] ThermocoupleB had an error but we are still below grace threshold - continue. Error %d of %d\n",TempB_errors,Prefs[PRF_ERROR_GRACE_COUNT].value.uint8);
     }else{
       ABORT_Program(PR_ERR_MAX31B_INT_ERR);
@@ -171,68 +283,84 @@ double case_tmp1;
   case_tmp1 = ThermocoupleB.getTemperature(raw);
   case_temp=(case_temp*0.8+case_tmp1*0.2);    // We try to make bigger hysteresis
   
-  if(TempB_errors>0) TempB_errors--;  // Lower errors count after proper readout
+  grace_on_ok(TempB_errors);  // Lower errors count after proper readout
 
   DBG dbgLog(LOG_DEBUG,"[ADDONS] Temperature sensor B readout: Internal temp = %.1f \t Last temp = %.1f \t Average case temp = %.1f\n", int_temp, case_tmp1, case_temp); 
 }
 #endif
 
 
-// Measure current power usage - to be expanded
+#endif  // TC_CHIP_MAX31856
+
+
+// Measure heater current (CT), log energy and run the CT checks. Only called from Power_Loop - the one CT reader.
 //
 void Read_Energy_INPUT(){
-double Irms;
-static uint8_t cnt=0;
-static uint32_t last=0;
-
 #ifdef ENERGY_MON_PIN
-  Irms = emon1.calcIrms(512);  // Calculate Irms only; 512 = number of samples (internaly ESP does 8 samples per measurement)
-  if(Irms<ENERGY_IGNORE_VALUE){
-    Energy_Wattage=0;
-    return;   // In my case everything below 0,3A is just noise. Comparing to 10-30A we are going to use we can ignore it. Final readout is correct.  
-  }
-  Energy_Wattage=(uint16_t)(Energy_Wattage+Irms*EMERGY_MON_VOLTAGE)/2;  // just some small hysteresis
-  if(last){
-    uint16_t ttime;
-    ttime=millis()-last;
-    Energy_Usage+=(double)(Energy_Wattage*ttime)/3600000;  // W/h - 60*60*1000 (miliseconds)
-  }
+RmsAccumulator acc;
+static uint32_t last=0;
+static uint8_t cnt=0;
+
+  // Snapshot the command before and after sampling: a switch during the window makes the reading ambiguous
+  bool cmd=SSR_On && EMR_On;
+  uint32_t changed=Heater_cmd_changed_ms;
+  uint32_t start=millis();
+  uint32_t t0=micros();
+  while(micros()-t0 < 2*1000000UL/MAINS_HZ) acc.add(analogReadMilliVolts(ENERGY_MON_PIN));   // 2 whole mains cycles
+  float irms=acc.rms()/1000.0*CT_AMPS_PER_VOLT;
+  CT_Irms=irms;
+
+  // Energy logging
+  Energy_Wattage=(irms<ENERGY_IGNORE_VALUE) ? 0 : (uint16_t)(irms*MAINS_VOLTAGE);
+  if(last) Energy_Usage+=(double)Energy_Wattage*(millis()-last)/3600000.0;   // Wh
   last=millis();
 
   if(cnt++>20){
-    DBG dbgLog(LOG_DEBUG,"[ADDONS] VCC is set:%d ; RAW Power: %.1fW, Raw current: %.2fA, Power global:%d W/h:%.6f\n",emon1.readVcc(),Irms*EMERGY_MON_VOLTAGE,Irms,Energy_Wattage,Energy_Usage);
+    DBG dbgLog(LOG_DEBUG,"[ADDONS] CT: %.2f A (%u samples), heater cmd:%d, %u W, %.1f Wh\n",irms,(unsigned)acc.n,(int)cmd,Energy_Wattage,Energy_Usage);
     cnt=0;
   }
 
-#else
-  return;
+  if(cmd!=(SSR_On && EMR_On) || changed!=Heater_cmd_changed_ms) return;   // switched during the window - skip the checks
+  switch(CT_Check.update(irms,cmd,start-changed,CT_OFF_MAX_A,Prefs[PRF_CT_ON_MIN].value.vfloat,CT_SETTLE_MS,CT_CONFIRM)){
+    case CT_CURRENT_WHEN_OFF:
+      CT_Fault=CT_CURRENT_WHEN_OFF;   // Program_Loop aborts / raises the alarm
+      break;
+    case CT_LOW_CURRENT_WHEN_ON:
+      CT_Low_Warnings++;
+      DBG dbgLog(LOG_ERR,"[ADDONS] !!! WARNING: heater current %.1f A while ON (expected >= %.1f A) - failed element, contactor not closing or blown fuse?\n",irms,Prefs[PRF_CT_ON_MIN].value.vfloat);
+      break;
+    default:
+      break;
+  }
 #endif
-
 }
 
 
-// Power metter loop - read energy consumption
+// Current transformer reader task (the only reader of the CT)
 //
 void Power_Loop(void * parameter){
   for(;;){
-    Read_Energy_INPUT();  // current redout takes around 3-5ms - so we will do it 10 times a second.
-    vTaskDelay( 100 / portTICK_PERIOD_MS );
+    Read_Energy_INPUT();  // samples for 2 mains cycles (~33 ms at 60 Hz)
+    vTaskDelay( CT_PERIOD_MS / portTICK_PERIOD_MS );
   }
 }
 
 
-// Stops Alarm
+// Latch the alarm (ALARM_PIN HIGH) until a human acknowledges it. Blocks starting a program while latched.
 //
-void STOP_Alarm(){
-  ALARM_countdown=0;
-  digitalWrite(ALARM_PIN, LOW);
-}
-// Start Alarm
-//
-void START_Alarm(){
-  if(!Prefs[PRF_ALARM_TIMEOUT].value.uint16) return;
-  ALARM_countdown=Prefs[PRF_ALARM_TIMEOUT].value.uint16;
+void START_Alarm(uint8_t reason){
+  Alarm.trip(reason);
   digitalWrite(ALARM_PIN, HIGH);
+  DBG dbgLog(LOG_ERR,"[ADDONS] !!! Alarm latched (error %d) - acknowledge on web page or LCD\n",(int)Alarm.reason);
+}
+
+// Human acknowledged the alarm (web "Acknowledge alarm" / LCD "Ack!")
+//
+void ACK_Alarm(){
+  if(!Alarm.latched) return;
+  DBG dbgLog(LOG_INFO,"[ADDONS] Alarm (error %d) acknowledged\n",(int)Alarm.reason);
+  Alarm.acknowledge();
+  digitalWrite(ALARM_PIN, LOW);
 }
 
 
@@ -250,7 +378,10 @@ void Setup_Outputs_Safe(){
 #endif
   pinMode(ALARM_PIN, OUTPUT);
   digitalWrite(ALARM_PIN, LOW);
+  pinMode(HEARTBEAT_PIN, OUTPUT);
+  digitalWrite(HEARTBEAT_PIN, LOW);
   SSR_On=false;
+  EMR_On=false;
 }
 
 
@@ -262,14 +393,26 @@ void Setup_Addons(){
 #endif
 
   pinMode(ALARM_PIN, OUTPUT);
+  pinMode(HEARTBEAT_PIN, OUTPUT);
 
   SSR_On=false;
+#ifdef TC_CHIP_MAX31856
+  ESP32_SPI->begin(HSPI_SCK, HSPI_MISO, HSPI_MOSI, -1);
+  MAX31856_setup(MAXCS1, TC_A_TYPE);
+  DBG dbgLog(LOG_INFO,"[ADDONS] MAX31856 ThermocoupleA: type %c, %d Hz rejection\n", TC_A_TYPE, TC_MAINS_HZ);
+#ifdef MAXCS2
+  MAX31856_setup(MAXCS2, TC_B_TYPE);
+  DBG dbgLog(LOG_INFO,"[ADDONS] MAX31856 ThermocoupleB: type %c\n", TC_B_TYPE);
+#endif
+#else
   ThermocoupleA.begin(ESP32_SPI);
 #ifdef MAXCS2
   ThermocoupleB.begin(ESP32_SPI);
 #endif
+#endif
 #ifdef ENERGY_MON_PIN
-  emon1.current(ENERGY_MON_PIN, ENERGY_MON_AMPS);
+  pinMode(ENERGY_MON_PIN, INPUT);
+  analogSetPinAttenuation(ENERGY_MON_PIN, ADC_11db);   // 0-~3.1 V
   xTaskCreatePinnedToCore(
               Power_Loop,      /* Task function. */
               "Power_metter",  /* String with name of task. */

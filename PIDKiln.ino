@@ -38,7 +38,8 @@
 ** Static, editable parameters. Some of them, can be replaces with PIDKiln preferences.
 ** Please set them up before uploading.
 */
-#define TEMPLATE_PLACEHOLDER '~' // THIS DOESN'T WORK NOW FROM HERE - replace it in library! Arduino/libraries/ESPAsyncWebServer/src/WebResponseImpl.h
+// TEMPLATE_PLACEHOLDER ('~') must be set for the ESPAsyncWebServer library build, not here - see platformio.ini.
+// Defining it in the sketch only hid a wrong library setting; PIDKiln_http.ino now static_asserts it.
 
 // If you have Wrover with PSRAM
 #define MALLOC ps_malloc
@@ -132,6 +133,7 @@ void setup() {
   esp_reset_reason_t rst=esp_reset_reason();
   if(rst==ESP_RST_TASK_WDT || rst==ESP_RST_INT_WDT || rst==ESP_RST_WDT || rst==ESP_RST_PANIC || rst==ESP_RST_BROWNOUT){
     DBG dbgLog(LOG_ERR,"[MAIN] !!! Abnormal reset (reason %d) - any running program was stopped, heater outputs are OFF\n",(int)rst);
+    START_Alarm(PR_ERR_ABNORMAL_RESET);   // a firing may have been cut short - a human has to look and acknowledge
   }
 
   // Initialize SPIFFS
