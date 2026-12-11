@@ -63,6 +63,8 @@ char out[MAX_CHARS_PL];
 // Write short messages during starting
 //
 void load_msg(char msg[MAX_CHARS_PL]){
+  LockGuard lcd(LCD_mutex,LOCK_UI_MS);
+  if(!lcd.ok) return;
   u8g2.setDrawColor(0);
   u8g2.drawBox(3, 31, 121, 22);
   u8g2.setDrawColor(1);

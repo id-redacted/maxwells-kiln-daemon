@@ -126,7 +126,9 @@ void Input_Loop(void * parameter) {
     if(encoderButton){
       vTaskDelay( ENCODER_BUTTON_DELAY / portTICK_PERIOD_MS );
       if(digitalRead(ENCODER0_BUTTON)!=LOW){ // Button is still pressed - skip, perhaps it's a long press
-        if(encoderButton+Long_Press>=millis()){ // quick press
+        LockGuard lcd(LCD_mutex,LOCK_UI_MS), prg(Program_mutex,LOCK_UI_MS);   // display + program data for this event
+        if(!lcd.ok || !prg.ok) DBG dbgLog(LOG_ERR,"[INPUT] Display/program lock timeout - button ignored\n");
+        else if(encoderButton+Long_Press>=millis()){ // quick press
           DBG dbgLog(LOG_DEBUG,"[INPUT] Button pressed %f seconds\n",(float)(millis()-encoderButton)/1000);
           button_Short_Press();
         }else{  // long press
@@ -137,7 +139,11 @@ void Input_Loop(void * parameter) {
       }
     }else if(encoderValue!=0){
       vTaskDelay(ENCODER_ROTATE_DELAY / portTICK_PERIOD_MS);
-      Rotate(); // encoderValue is global..
+      {
+        LockGuard lcd(LCD_mutex,LOCK_UI_MS), prg(Program_mutex,LOCK_UI_MS);
+        if(lcd.ok && prg.ok) Rotate(); // encoderValue is global..
+        else DBG dbgLog(LOG_ERR,"[INPUT] Display/program lock timeout - rotation ignored\n");
+      }
       DBG dbgLog(LOG_DEBUG,"[INPUT] Encoder rotated %d\n",encoderValue);
       encoderValue=0;
     }
