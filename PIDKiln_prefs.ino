@@ -195,21 +195,21 @@ char tmp[30];
         Prefs[PRF_INIT_TIME].value.str=strdup("00:00:00");
         break;
 
-      case PRF_PID_WINDOW:  // how often recalculate SSR on/off - 5 second window default
+      case PRF_PID_WINDOW:  // time-proportioning window (ms). Long for contactors: each window is at most one close/open cycle
         Prefs[PRF_PID_WINDOW].type=UINT16;
-        Prefs[PRF_PID_WINDOW].value.uint16=5000;
+        Prefs[PRF_PID_WINDOW].value.uint16=30000;   // was 5000 (SSR). Max 65535 (uint16)
         break;
       case PRF_PID_KP:
         Prefs[PRF_PID_KP].type=VFLOAT;
-        Prefs[PRF_PID_KP].value.vfloat=10;
+        Prefs[PRF_PID_KP].value.vfloat=120;   // PID output is in ms of the window: gains scaled x6 with the 5s->30s window (upstream conf: 20)
         break;
       case PRF_PID_KI:
         Prefs[PRF_PID_KI].type=VFLOAT;
-        Prefs[PRF_PID_KI].value.vfloat=0.2;
+        Prefs[PRF_PID_KI].value.vfloat=1.2;   // upstream 0.2 x6
         break;
       case PRF_PID_KD:
         Prefs[PRF_PID_KD].type=VFLOAT;
-        Prefs[PRF_PID_KD].value.vfloat=0.1;
+        Prefs[PRF_PID_KD].value.vfloat=0.6;   // upstream 0.1 x6
         break;
       case PRF_PID_POE:   // it's actually boolean - but I did not want to create additional type - if we use  Proportional on Error (true) or Proportional on Measurement (false)
         Prefs[PRF_PID_POE].type=UINT8;
@@ -235,7 +235,7 @@ char tmp[30];
         break;
       case PRF_MAX_TEMP:
         Prefs[PRF_MAX_TEMP].type=UINT16;
-        Prefs[PRF_MAX_TEMP].value.uint16=1350;
+        Prefs[PRF_MAX_TEMP].value.uint16=1260;   // stoneware cone 5/6 + margin; upstream 1350 is only the MAX31855 type-K limit
         break;
       case PRF_MAX_HOUSING_TEMP:
         Prefs[PRF_MAX_HOUSING_TEMP].type=UINT16;
@@ -243,7 +243,7 @@ char tmp[30];
         break;
       case PRF_THERMAL_RUN:
         Prefs[PRF_THERMAL_RUN].type=UINT16;
-        Prefs[PRF_THERMAL_RUN].value.uint16=0;   // minutes, 0 = disabled (matches data/etc/pidkiln.conf; was 130 - a copy of MAX_Housing_Temperature)
+        Prefs[PRF_THERMAL_RUN].value.uint16=20;  // minutes, 0 = disabled. See data/etc/pidkiln.conf for how to pick a value
         break;
       case PRF_ALARM_TIMEOUT:
         Prefs[PRF_ALARM_TIMEOUT].type=UINT16;
