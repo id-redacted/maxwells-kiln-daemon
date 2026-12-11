@@ -310,6 +310,68 @@ void test_window_max_uint16_window(){
 }
 
 /*
+** Heartbeat for the external hardware watchdog
+*/
+static const uint16_t HB=50;
+
+void test_heartbeat_low_when_inactive(){
+  Heartbeat h;
+  for(uint32_t t=0; t<5000; t+=10) TEST_ASSERT_FALSE(h.update(t, false, HB));
+}
+
+void test_heartbeat_starts_high_and_toggles_every_half_period(){
+  Heartbeat h;
+  TEST_ASSERT_TRUE (h.update(1000, true, HB));     // rising edge right away
+  TEST_ASSERT_TRUE (h.update(1049, true, HB));
+  TEST_ASSERT_FALSE(h.update(1050, true, HB));
+  TEST_ASSERT_FALSE(h.update(1099, true, HB));
+  TEST_ASSERT_TRUE (h.update(1100, true, HB));
+}
+
+void test_heartbeat_10hz_at_loop_rate(){
+  Heartbeat h; bool prev=false; int edges=0;
+  for(uint32_t t=0; t<10000; t+=10){ bool l=h.update(t, true, HB); if(l!=prev) edges++; prev=l; }
+  TEST_ASSERT_INT_WITHIN(1, 200, edges);           // 10 s * 10 Hz * 2 edges
+}
+
+void test_heartbeat_stops_low_immediately_on_end_or_abort(){
+  Heartbeat h;
+  h.update(0, true, HB);
+  TEST_ASSERT_TRUE (h.update(10, true, HB));
+  TEST_ASSERT_FALSE(h.update(20, false, HB));      // program not active any more -> LOW, no more edges
+  for(uint32_t t=30; t<2000; t+=10) TEST_ASSERT_FALSE(h.update(t, false, HB));
+}
+
+void test_heartbeat_restart_after_reactivation(){
+  Heartbeat h;
+  h.update(0, true, HB); h.update(60, true, HB);
+  h.update(70, false, HB);
+  TEST_ASSERT_TRUE(h.update(80, true, HB));
+  TEST_ASSERT_TRUE(h.update(129, true, HB));
+  TEST_ASSERT_FALSE(h.update(130, true, HB));
+}
+
+void test_heartbeat_records_max_loop_gap(){
+  Heartbeat h;
+  h.update(0, true, HB);
+  for(uint32_t t=10; t<=1000; t+=10) h.update(t, true, HB);
+  h.update(1750, true, HB);                        // e.g. a SPIFFS log write stalled the loop 750 ms
+  h.update(1760, true, HB);
+  TEST_ASSERT_EQUAL_UINT32(750, h.max_gap_ms);
+  h.update(1770, false, HB);
+  TEST_ASSERT_EQUAL_UINT32(750, h.max_gap_ms);     // kept after the program ends (logged at END)
+  h.update(5000, true, HB);
+  TEST_ASSERT_EQUAL_UINT32(0, h.max_gap_ms);       // reset for the next firing
+}
+
+void test_heartbeat_survives_millis_wrap(){
+  Heartbeat h; const uint32_t t0=0xFFFFFFFFUL-20;
+  TEST_ASSERT_TRUE (h.update(t0, true, HB));
+  TEST_ASSERT_TRUE (h.update(t0+49, true, HB));
+  TEST_ASSERT_FALSE(h.update(t0+50, true, HB));
+}
+
+/*
 ** Program line parser
 */
 static void assert_line(const char *line, uint8_t ret, uint16_t t, uint16_t g, uint16_t d){
@@ -462,6 +524,14 @@ int main(int, char **){
   RUN_TEST(test_window_after_stall_catches_up_one_window_per_call);
   RUN_TEST(test_window_survives_millis_wrap);
   RUN_TEST(test_window_max_uint16_window);
+
+  RUN_TEST(test_heartbeat_low_when_inactive);
+  RUN_TEST(test_heartbeat_starts_high_and_toggles_every_half_period);
+  RUN_TEST(test_heartbeat_10hz_at_loop_rate);
+  RUN_TEST(test_heartbeat_stops_low_immediately_on_end_or_abort);
+  RUN_TEST(test_heartbeat_restart_after_reactivation);
+  RUN_TEST(test_heartbeat_records_max_loop_gap);
+  RUN_TEST(test_heartbeat_survives_millis_wrap);
 
   RUN_TEST(test_parse_valid_lines);
   RUN_TEST(test_parse_temperature_limit);

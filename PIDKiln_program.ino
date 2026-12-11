@@ -279,6 +279,8 @@ char file[32];
 void END_Program(){
 
   DBG dbgLog(LOG_INFO,"[PRG] Ending program cleanly\n");
+  // Size the external watchdog timeout from this (must be well above it): longest gap between heartbeat updates
+  DBG dbgLog(LOG_INFO,"[PRG] Longest control loop gap during this program: %u ms\n",(unsigned)ControlHeartbeat.max_gap_ms);
   Program_run_state=PR_ENDED;
   KilnPID.SetMode(MANUAL);
   Disable_SSR();
@@ -509,6 +511,16 @@ uint32_t now;
 
     esp_task_wdt_reset();   // feed watchdog - if this loop hangs, ESP32 resets and heater outputs go OFF
     now = millis();
+#ifdef BENCH_TEST_HANG_AFTER_S
+    { static uint32_t active_since=0;   // bench test: simulate a hung control loop (see PIDKiln.h)
+      if(!program_is_active(Program_run_state)) active_since=0;
+      else if(!active_since) active_since=now;
+      else if(now-active_since > BENCH_TEST_HANG_AFTER_S*1000UL){
+        DBG dbgLog(LOG_ERR,"[PRG] !!! BENCH TEST: hanging control loop now (SSR1=%d EMR=%d)\n",digitalRead(SSR1_RELAY_PIN),digitalRead(EMR_RELAY_PIN));
+        for(;;){}    // outputs frozen as they are - heartbeat stops, task watchdog resets after CONTROL_WDT_TIMEOUT_MS
+      }
+    }
+#endif
  
     // Interrupts triggered ones per second
     // 
@@ -561,6 +573,11 @@ uint32_t now;
       if (HeaterWindow.update(now, Prefs[PRF_PID_WINDOW].value.uint16, pid_out*PID_WINDOW_DIVIDER, RELAY_MIN_PULSE_MS)) Enable_SSR();
       else Disable_SSR();
     }
+
+    // Heartbeat for the external hardware watchdog - keep this the LAST thing in the iteration, so it only
+    // toggles when everything above ran. Stops (LOW) as soon as the program is no longer active.
+    digitalWrite(HEARTBEAT_PIN, ControlHeartbeat.update(millis(),program_is_active(Program_run_state),HEARTBEAT_HALF_PERIOD_MS) ? HIGH : LOW);
+
     //yield();
     vTaskDelay(10); // This should enable to run other tasks on this core
   }

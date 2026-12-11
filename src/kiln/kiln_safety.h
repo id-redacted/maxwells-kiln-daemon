@@ -71,6 +71,24 @@ struct RelayWindow {
 };
 
 /*
+** Heartbeat for the external hardware watchdog (HEARTBEAT_PIN).
+** While a program is active the output toggles every half_period_ms - called at the END of each Program_Loop
+** iteration, so it only toggles if the whole loop (temperature read, safety checks, PID, relay) keeps running.
+** Inactive (ended, aborted, never started) -> LOW and no edges, so the external watchdog drops the safety contactor.
+** Starts with a rising edge as soon as a program becomes active. max_gap_ms = longest interval between update()
+** calls during the current firing - use it to size the hardware watchdog timeout (see CLAUDE.md, bench tests).
+*/
+struct Heartbeat {
+  bool level = false;
+  bool running = false;
+  uint32_t last_toggle_ms = 0;
+  uint32_t last_update_ms = 0;
+  uint32_t max_gap_ms = 0;
+
+  bool update(uint32_t now_ms, bool active, uint16_t half_period_ms);   // returns the pin level
+};
+
+/*
 ** Program file line "temp:togo:dwell" (degrees C : minutes : minutes).
 ** Exactly three non-empty fields of 1-5 digits, each <= 65535, temp <= max_temp. Reads exactly `len` bytes (no NUL
 ** needed). On failure out[] is all zero. Result codes are shown to the user (web upload page / LCD "Error: n"):
