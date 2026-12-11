@@ -249,6 +249,8 @@ String template_str;   // local: this used to be a global shared by the control,
 
   File index,tmpf,file;
 
+  LockGuard prg(Program_mutex,LOCK_WEB_MS);   // Programs_DIR is shared with the LCD program list
+  if(!prg.ok){ DBG dbgLog(LOG_ERR,"[HTTP] Program data busy - index not regenerated\n"); return; }
   if(Load_programs_dir()) return; // can't load directory
 
   // Open index for writting
@@ -355,6 +357,8 @@ String template_str;   // local: this used to be a global shared by the control,
 // Template preprocessor for chart.js
 //
 String Chart_parser(const String& var) {
+LockGuard prg(Program_mutex,LOCK_WEB_MS);   // reads the run program, which a load in the control task frees
+  if(!prg.ok) return String();
 String tmp;
 time_t current_time;
 char *str;
@@ -496,7 +500,9 @@ String tmp=String(PRG_Directory)+"/"+UPLOAD_TMP_NAME;   // written to a temp fil
 
     char fname[MAX_PROGNAME+1]=UPLOAD_TMP_NAME;
     DBG dbgLog(LOG_INFO,"[HTTP] Checking uploaded program structure: '%s' (as %s)\n",filename.c_str(),fname);
-    uint8_t err=Load_program(fname);
+    uint8_t err;
+    { LockGuard prg(Program_mutex,LOCK_WEB_MS);   // Load_program writes the staged program
+      err = prg.ok ? Load_program(fname) : 1; }
     
     if(err){  // program did not validate correctly - an existing file of that name is untouched
       request->send(200, "text/html", "<html><body><h1>Program stucture is incorrect!</h1> Error code "+String(err)+".<br><br><a href=/programs/>Return to programs</a></body></html");
@@ -603,7 +609,10 @@ char prname[MAX_FILENAME];
     return;
   }
   strlcpy(prname,p->value().c_str(),sizeof(prname));
-  if(!Load_program(prname)){
+  uint8_t err;
+  { LockGuard prg(Program_mutex,LOCK_WEB_MS);   // staged program - the control task copies it on CMD_LOAD
+    err = prg.ok ? Load_program(prname) : 1; }
+  if(!err){
     request->redirect("/index.html");
     Control_Request(CMD_LOAD);   // the control task copies the staged program into the run program
     return;
@@ -748,7 +757,8 @@ void do_screenshot(AsyncWebServerRequest *request){
   response->addHeader("Server","ESP Async Web Server");
   response->addHeader("Content-Disposition","attachment; filename=\"PIDKiln_screenshot.pbm\"");
 
-  u8g2_WriteBufferPBM2(u8g2.getU8g2(),out);
+  { LockGuard lcd(LCD_mutex,LOCK_WEB_MS);   // don't copy a half-drawn buffer
+    if(lcd.ok) u8g2_WriteBufferPBM2(u8g2.getU8g2(),out); }
   response->println(screenshot);
   free(screenshot); screenshot=NULL;
   

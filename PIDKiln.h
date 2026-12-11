@@ -209,7 +209,30 @@ QueueHandle_t Control_Queue=NULL;
 TaskHandle_t Control_Task=NULL;
 volatile uint8_t Pending_abort_err=0;     // set if an ABORT couldn't be queued (queue full) - the loop still acts on it
 volatile bool Pending_end=false;          // same for END
-boolean Control_Request(CONTROL_CMD cmd, uint8_t arg=0, uint16_t temp=0, uint16_t togo=0, uint16_t dwell=0);   // PIDKiln_program.ino  // millis() of the last good kiln temperature reading (freshness check)
+boolean Control_Request(CONTROL_CMD cmd, uint8_t arg=0, uint16_t temp=0, uint16_t togo=0, uint16_t dwell=0);   // PIDKiln_program.ino
+
+/*
+** Cross-task locks (recursive mutexes, created first thing in setup()). Lock order: LCD_mutex, then Program_mutex.
+**   LCD_mutex     - the U8g2 display buffer (input task draws menus, control loop redraws the main view, web screenshot)
+**   Program_mutex - the staged program (Program[], Program_name/desc), the program list (Programs_DIR) and the
+**                   run program (Program_run*). The control loop is the only writer of the run program, so it reads it
+**                   without the lock and takes it only to replace it (load / quick program, never while active).
+** The control loop NEVER waits on these: it try-locks the LCD (skips a redraw) and waits at most
+** PROGRAM_LOCK_CONTROL_MS for a load (then refuses it). Only UI and web tasks wait longer.
+*/
+SemaphoreHandle_t LCD_mutex=NULL, Program_mutex=NULL;
+#define LOCK_UI_MS 5000               // input task: one encoder event (may include a WiFi reconnect)
+#define LOCK_WEB_MS 500               // web handlers
+#define PROGRAM_LOCK_CONTROL_MS 500   // control loop, load / quick program only (never while active)
+
+struct LockGuard {   // scoped lock; a NULL mutex (before setup() created it - single task then) counts as held
+  SemaphoreHandle_t m;
+  bool ok;
+  LockGuard(SemaphoreHandle_t mx, uint32_t wait_ms) : m(mx), ok(mx==NULL || xSemaphoreTakeRecursive(mx, pdMS_TO_TICKS(wait_ms))==pdTRUE) {}
+  ~LockGuard(){ if(m && ok) xSemaphoreGiveRecursive(m); }
+  LockGuard(const LockGuard&)=delete;
+  LockGuard& operator=(const LockGuard&)=delete;
+};  // millis() of the last good kiln temperature reading (freshness check)
 
 PROGRAM_RUN_STATE Program_run_state=PR_NONE; // running program state
 const char *Prog_Run_Names[] = {"unknown","Ready","Running","Paused","Aborted","Ended","Waiting"};

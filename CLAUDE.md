@@ -112,9 +112,13 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
   `command_allowed()` (tested) passes for the live state. END and ABORT also call `Force_Outputs_Off()` in the requesting task first,
   which keeps working with a hung loop. If the queue is full, END and ABORT fall back to the `Pending_end` / `Pending_abort_err` flags.
   `Control_task_check()` logs any START/END/ABORT/PAUSE/RESUME/load call made outside the control task. **New code must use `Control_Request`.**
-- **Still shared without a lock:** `Program_run` (freed by a load in the control task) is read by the LCD and web chart/JSON code.
-  The staged program (`Program[]`, `Program_name`, `Program_desc`) is written by `Load_program` in the web and input tasks.
-- **U8g2 is used from two tasks:** `Program_Loop` redraws the main view and the input task drives menus. There's no mutex.
+- **Cross-task locks** (`LockGuard`, recursive mutexes in PIDKiln.h). Lock order: `LCD_mutex`, then `Program_mutex`.
+  - `LCD_mutex` covers the U8g2 buffer. The input task holds it for a whole encoder event; `load_msg` and the web screenshot take it too.
+  - `Program_mutex` covers the staged program (`Program[]`, `Program_name/desc`), `Programs_DIR` and the run program (`Program_run*`).
+    The control loop is the only writer of the run program, so it reads it without the lock and takes it only to replace it.
+  - **The control loop never waits on a UI lock.** It try-locks the LCD (a busy display skips that redraw) and waits at most
+    `PROGRAM_LOCK_CONTROL_MS` (500 ms) for a load or Quick Program, which happen only while idle; then it refuses and logs.
+  - New code that touches the display or program data from the web or input task must take the matching lock.
 - SPIFFS log rotation (`Clean_LOGS`, `Generate_LOGS_INDEX`) runs inside the control loop at program start and end, so it must stay well under the 10 s
   watchdog timeout.
 - `SAFETY_Check()` (min/max temp, housing temp, runaway) runs only about every 10 s (`cnt1==6`). Thermocouple read errors abort immediately
@@ -256,6 +260,11 @@ Use LEDs or a lamp load on the relay-driver outputs, never the kiln. Scope or lo
      The serial log shows no "called outside the control task" errors.
   2. Mid-firing, Load and Quick Program are refused ("Command 7/8 refused in state 2").
   3. With the bench hang build, press web Abort after the hang. SSR1 and EMR must go LOW at once, from the web task.
+- Locks:
+  1. During a lamp-load firing on main view 1 and 2, spin the encoder through menus for a minute. No display corruption,
+     the main view doesn't draw over a menu, and the "Longest control loop gap" at the end is no worse than without the UI use.
+  2. While idle, load programs from the web and the LCD in quick succession and refresh the chart page. No crash, no "lock timeout" in the log.
+  3. Download a screenshot (web) while scrolling a menu. The image is a whole screen, never half-drawn.
 - CT checks: lamp load through the contactors, with the CT around one lamp lead. Use several turns through the CT to get a meaningful current from a lamp.
   1. **Calibrate:** compare "CT: x A" in the debug log with a clamp meter, and adjust `CT_AMPS_PER_VOLT`.
      With the outputs OFF, the reading must stay well below 2 A (noise floor).
