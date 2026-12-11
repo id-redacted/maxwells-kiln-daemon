@@ -35,6 +35,10 @@ Arduino sketch. All `.ino` files are concatenated by the Arduino builder (PIDKil
 
 Program states: `PR_NONE, PR_READY, PR_RUNNING, PR_PAUSED, PR_THRESHOLD, PR_ABORTED, PR_ENDED`.
 **Active (heater may be on) = RUNNING, PAUSED, THRESHOLD.** Any check of "is a program active" must include all three.
+**Output ownership:** `Program_Loop` owns the outputs. While active, it closes EMR and runs the relay window. On every idle iteration it calls
+`Force_Outputs_Off()`, which writes both pins LOW unconditionally, so an End/Abort race can leave an output ON for at most 10 ms.
+`START_Program` publishes `PR_RUNNING` last. `ABORT_Program` latches the alarm and opens both contactors before it changes any state.
+The in-memory program can't be replaced while active (`load_allowed()`): web load, LCD load and Quick Program all refuse. LCD Restart is refused while active.
 
 ## Build
 - PlatformIO, fully pinned in `platformio.ini`: pioarduino platform 55.03.313 = Arduino-ESP32 core 3.3.13 (IDF 5.5.6),

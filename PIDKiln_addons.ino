@@ -104,6 +104,20 @@ void Disable_SSR(){
   }
 }
 
+// Both heater outputs OFF, written to the pins unconditionally (doesn't trust the SSR_On/EMR_On flags, which another
+// task may have changed in between). Program_Loop calls this on every idle iteration, so "no active program =>
+// both contactors open" holds within 10 ms even if a race left an output ON.
+void Force_Outputs_Off(){
+  digitalWrite(SSR1_RELAY_PIN, LOW);
+#ifdef SSR2_RELAY_PIN
+  digitalWrite(SSR2_RELAY_PIN, LOW);
+#endif
+  digitalWrite(EMR_RELAY_PIN, LOW);
+  if(SSR_On || EMR_On) Heater_cmd_changed_ms=millis();
+  SSR_On=false;
+  EMR_On=false;
+}
+
 void Enable_EMR(){
   digitalWrite(EMR_RELAY_PIN, HIGH);
   if(!EMR_On){ EMR_On=true; Heater_cmd_changed_ms=millis(); }

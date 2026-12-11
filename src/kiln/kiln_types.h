@@ -43,3 +43,8 @@ typedef enum {
 inline bool program_is_active(PROGRAM_RUN_STATE s){
   return s==PR_RUNNING || s==PR_PAUSED || s==PR_THRESHOLD;
 }
+
+// The in-memory program may only be replaced (loaded, quick program) while nothing is firing
+inline bool load_allowed(PROGRAM_RUN_STATE s){
+  return !program_is_active(s);
+}

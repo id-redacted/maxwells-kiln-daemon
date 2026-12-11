@@ -533,6 +533,18 @@ static void tc_regs(uint8_t r[16], uint8_t cr0, uint8_t cr1, int32_t ltc_raw19, 
 }
 static const uint8_t CR0_60=MAX31856_CR0_EXPECTED(60), CR1_K=3;
 
+void test_load_refused_while_program_active(){
+  // Replacing the in-memory program mid-firing used to set PR_READY with the heater outputs frozen and every
+  // firmware check (safety, runaway, aborts) switched off
+  TEST_ASSERT_FALSE(load_allowed(PR_RUNNING));
+  TEST_ASSERT_FALSE(load_allowed(PR_PAUSED));
+  TEST_ASSERT_FALSE(load_allowed(PR_THRESHOLD));
+  TEST_ASSERT_TRUE(load_allowed(PR_NONE));
+  TEST_ASSERT_TRUE(load_allowed(PR_READY));
+  TEST_ASSERT_TRUE(load_allowed(PR_ENDED));
+  TEST_ASSERT_TRUE(load_allowed(PR_ABORTED));
+}
+
 void test_tc_type_codes(){
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('K'));
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('k'));
@@ -795,6 +807,7 @@ int main(int, char **){
   RUN_TEST(test_ct_low_current_check_disabled_with_zero_min);
   RUN_TEST(test_ct_off_check_cannot_be_disabled_by_zero_min);
 
+  RUN_TEST(test_load_refused_while_program_active);
   RUN_TEST(test_tc_type_codes);
   RUN_TEST(test_tc_cr0_expected);
   RUN_TEST(test_tc_decode_temperatures);
