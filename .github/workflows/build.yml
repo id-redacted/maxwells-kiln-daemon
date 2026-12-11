@@ -42,6 +42,9 @@ jobs:
       - name: Build firmware
         run: pio run -e wrover
 
+      - name: Build variant (MAX31855, no CT, no housing thermocouple)
+        run: pio run -e wrover_variants
+
       - name: Build SPIFFS image
         run: pio run -e wrover -t buildfs
 

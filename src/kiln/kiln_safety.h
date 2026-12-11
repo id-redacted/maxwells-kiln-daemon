@@ -178,6 +178,33 @@ TcReading decode_max31856(const uint8_t regs[16], uint8_t expect_cr0, uint8_t ex
 void max31856_fault_text(uint8_t sr, char *buf, unsigned len);
 
 /*
+** Program step timing - on a MONOTONIC seconds counter (esp_timer), never the wall clock: an NTP sync or a clock
+** reset mid-firing used to end steps early (full-power climb, short dwell) or never (endless dwell, ramp past target).
+*/
+// Has the step [start_s, end_s] ended at now_s? Strictly after end; a counter below start never ends it.
+inline bool step_ended(int64_t start_s, int64_t end_s, int64_t now_s){
+  return now_s >= start_s && now_s > end_s;
+}
+// Next ramp set point: set_c + incr_c, but never beyond the step target in the direction of the ramp
+// (a late step end holds the set point at the target instead of climbing on).
+double ramp_setpoint(double set_c, double incr_c, double target_c);
+
+/*
+** Temperature freshness: the 1 Hz read can stop (dead timer, stuck read) while the loop - and so the heartbeat and
+** the task watchdog - keep running. Within the error-grace count a stale kiln_temp is kept on purpose; beyond
+** grace + 3 s without a good reading the firing must abort. millis() wrap-safe.
+*/
+inline bool temp_stale(uint32_t now_ms, uint32_t last_ok_ms, uint8_t grace){
+  return (uint32_t)(now_ms-last_ok_ms) > ((uint32_t)grace+3u)*1000u;
+}
+// A CT measurement window is evidence only if it was sampled densely, without a hole (preemption by the control task)
+#define CT_MIN_SAMPLES 100
+#define CT_MAX_GAP_US 1000
+inline bool ct_window_ok(uint32_t samples, uint32_t max_gap_us){
+  return samples>=CT_MIN_SAMPLES && max_gap_us<=CT_MAX_GAP_US;
+}
+
+/*
 ** Program file line "temp:togo:dwell" (degrees C : minutes : minutes).
 ** Exactly three non-empty fields of 1-5 digits, each <= 65535, temp <= max_temp. Reads exactly `len` bytes (no NUL
 ** needed). On failure out[] is all zero. Result codes are shown to the user (web upload page / LCD "Error: n"):

@@ -143,11 +143,22 @@ Serial.println();
 // ThermocoupleA (kiln) temperature readout - MAX31856. Same error handling as the MAX31855 version below:
 // no chip / lost configuration -> immediate abort; thermocouple faults -> error-grace counter, stale kiln_temp kept.
 //
+// Re-configure a MAX31856 that lost its configuration (supply glitch) - only while idle, at most every 10 s
+void MAX31856_recover(uint8_t cs, char type, const char *name){
+static uint32_t last=0;
+  if(program_is_active(Program_run_state) || millis()-last<10000) return;
+  last=millis();
+  DBG dbgLog(LOG_ERR,"[ADDONS] Re-initialising MAX31856 %s\n",name);
+  MAX31856_setup(cs, type);
+}
+
 void Update_TemperatureA(){
+static bool seeded=false;
   TcReading t=MAX31856_read(MAXCS1, TC_A_TYPE, "ThermocoupleA");
 
   if(t.status==TC_NO_CHIP){
     ABORT_Program(PR_ERR_MAX31A_NC);
+    MAX31856_recover(MAXCS1, TC_A_TYPE, "ThermocoupleA");
     return;
   }
   if(t.status==TC_FAULT){
@@ -160,7 +171,9 @@ void Update_TemperatureA(){
   }
 
   int_temp = (int_temp+t.cj_c)/2;
-  kiln_temp=(kiln_temp*0.9+t.tc_c*0.1);    // We try to make bigger hysteresis
+  if(!seeded){ kiln_temp=t.tc_c; seeded=true; }   // start from the real temperature, not 20 C through the filter
+  else kiln_temp=(kiln_temp*0.9+t.tc_c*0.1);    // We try to make bigger hysteresis
+  TempA_last_ok_ms=millis();
   grace_on_ok(TempA_errors);  // Lower errors count after proper readout
 
   DBG dbgLog(LOG_DEBUG, "[ADDONS] Temperature sensor A readout: Internal temp = %.1f \t Last temp = %.1f \t Average kiln temp = %.1f\n", int_temp, t.tc_c, kiln_temp);
@@ -170,10 +183,12 @@ void Update_TemperatureA(){
 // ThermocoupleB (housing) temperature readout - MAX31856
 //
 void Update_TemperatureB(){
+static bool seeded=false;
   TcReading t=MAX31856_read(MAXCS2, TC_B_TYPE, "ThermocoupleB");
 
   if(t.status==TC_NO_CHIP){
     ABORT_Program(PR_ERR_MAX31B_NC);
+    MAX31856_recover(MAXCS2, TC_B_TYPE, "ThermocoupleB");
     return;
   }
   if(t.status==TC_FAULT){
@@ -186,7 +201,8 @@ void Update_TemperatureB(){
   }
 
   int_temp = (int_temp+t.cj_c)/2;
-  case_temp=(case_temp*0.8+t.tc_c*0.2);    // We try to make bigger hysteresis
+  if(!seeded){ case_temp=t.tc_c; seeded=true; }
+  else case_temp=(case_temp*0.8+t.tc_c*0.2);    // We try to make bigger hysteresis
   grace_on_ok(TempB_errors);  // Lower errors count after proper readout
 
   DBG dbgLog(LOG_DEBUG,"[ADDONS] Temperature sensor B readout: Internal temp = %.1f \t Last temp = %.1f \t Average case temp = %.1f\n", int_temp, t.tc_c, case_temp);
@@ -242,6 +258,7 @@ double kiln_tmp1;
   
   kiln_tmp1 = ThermocoupleA.getTemperature(raw);
   kiln_temp=(kiln_temp*0.9+kiln_tmp1*0.1);    // We try to make bigger hysteresis
+  TempA_last_ok_ms=millis();
 
   grace_on_ok(TempA_errors);  // Lower errors count after proper readout
   
@@ -319,8 +336,13 @@ static uint8_t cnt=0;
   bool cmd=SSR_On && EMR_On;
   uint32_t changed=Heater_cmd_changed_ms;
   uint32_t start=millis();
-  uint32_t t0=micros();
-  while(micros()-t0 < 2*1000000UL/MAINS_HZ) acc.add(analogReadMilliVolts(ENERGY_MON_PIN));   // 2 whole mains cycles
+  uint32_t t0=micros(), prev=t0, max_gap=0;
+  while(micros()-t0 < 2*1000000UL/MAINS_HZ){   // 2 whole mains cycles
+    acc.add(analogReadMilliVolts(ENERGY_MON_PIN));
+    uint32_t t=micros();
+    if(t-prev>max_gap) max_gap=t-prev;
+    prev=t;
+  }
   float irms=acc.rms()/1000.0*CT_AMPS_PER_VOLT;
   CT_Irms=irms;
 
@@ -335,6 +357,10 @@ static uint8_t cnt=0;
   }
 
   if(cmd!=(SSR_On && EMR_On) || changed!=Heater_cmd_changed_ms) return;   // switched during the window - skip the checks
+  if(!ct_window_ok(acc.n,max_gap)){   // preempted mid-window: the RMS is wrong - no evidence either way
+    if(cnt==1) DBG dbgLog(LOG_DEBUG,"[ADDONS] CT window discarded: %u samples, max gap %u us\n",(unsigned)acc.n,(unsigned)max_gap);
+    return;
+  }
   switch(CT_Check.update(irms,cmd,start-changed,CT_OFF_MAX_A,Prefs[PRF_CT_ON_MIN].value.vfloat,CT_SETTLE_MS,CT_CONFIRM)){
     case CT_CURRENT_WHEN_OFF:
       CT_Fault=CT_CURRENT_WHEN_OFF;   // Program_Loop aborts / raises the alarm
@@ -396,6 +422,13 @@ void Setup_Outputs_Safe(){
   digitalWrite(HEARTBEAT_PIN, LOW);
   SSR_On=false;
   EMR_On=false;
+  // Thermocouple chip selects inactive (HIGH) from the start - setup otherwise reaches them only after WiFi
+  pinMode(MAXCS1, OUTPUT);
+  digitalWrite(MAXCS1, HIGH);
+#ifdef MAXCS2
+  pinMode(MAXCS2, OUTPUT);
+  digitalWrite(MAXCS2, HIGH);
+#endif
 }
 
 

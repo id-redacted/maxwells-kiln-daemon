@@ -9,6 +9,7 @@
 #include <unity.h>
 #include "../../src/kiln/kiln_types.h"
 #include "../../src/kiln/kiln_safety.h"
+#include "../../src/kiln/kiln_config.h"
 
 void setUp(){}
 void tearDown(){}
@@ -545,6 +546,119 @@ void test_load_refused_while_program_active(){
   TEST_ASSERT_TRUE(load_allowed(PR_ABORTED));
 }
 
+void test_ramp_setpoint_never_passes_step_target(){
+  // Heating ramp: stops at the target even if the step end is late (clock jump, slow loop)
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1000.5, ramp_setpoint(1000.0, 0.5, 1186));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1186.0, ramp_setpoint(1185.8, 0.5, 1186));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1186.0, ramp_setpoint(1186.0, 0.5, 1186));
+  // Cooling ramp
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 899.5, ramp_setpoint(900.0, -0.5, 600));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 600.0, ramp_setpoint(600.2, -0.5, 600));
+  // Dwell (no increment) holds
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1186.0, ramp_setpoint(1186.0, 0, 1186));
+}
+
+void test_ramp_setpoint_already_past_target_is_pulled_back(){
+  // A set point already beyond the target in the ramp direction is clamped to the target, never pushed further
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1186.0, ramp_setpoint(1250.0, 0.5, 1186));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 600.0, ramp_setpoint(550.0, -0.5, 600));
+}
+
+void test_step_deadline_with_monotonic_seconds(){
+  // step_elapsed: wrap-safe "has this step ended" on a monotonic seconds counter
+  TEST_ASSERT_FALSE(step_ended(1000, 1000+3600, 1000+3599));
+  TEST_ASSERT_TRUE(step_ended(1000, 1000+3600, 1000+3601));
+  TEST_ASSERT_FALSE(step_ended(1000, 1000+3600, 1000+3600));   // strictly after, like the old time(NULL)>end
+  TEST_ASSERT_FALSE(step_ended(1000, 1000+3600, 500));          // a counter going backwards never ends a step early
+}
+
+/*
+** Config parsing (pidkiln.conf and web prefs)
+*/
+void test_conf_line_split(){
+  char k[40], v[40];
+  TEST_ASSERT_TRUE(split_conf_line("MAX_Temperature = 1260", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_EQUAL_STRING("MAX_Temperature", k); TEST_ASSERT_EQUAL_STRING("1260", v);
+  // no space before '=' used to drop the key's last letter ("MAX_Temperatur") and silently keep the default
+  TEST_ASSERT_TRUE(split_conf_line("MAX_Temperature=1100", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_EQUAL_STRING("MAX_Temperature", k); TEST_ASSERT_EQUAL_STRING("1100", v);
+  TEST_ASSERT_TRUE(split_conf_line("  PID_Kp = 120   # gains x6", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_EQUAL_STRING("PID_Kp", k); TEST_ASSERT_EQUAL_STRING("120", v);
+  // '#' inside a value (passwords) is kept - only whitespace + '#' starts a comment
+  TEST_ASSERT_TRUE(split_conf_line("Auth_Password = ab#cd", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_EQUAL_STRING("ab#cd", v);
+  TEST_ASSERT_FALSE(split_conf_line("# MAX_Temperature = 1", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_FALSE(split_conf_line("", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_FALSE(split_conf_line("no equals sign", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_FALSE(split_conf_line("= 5", k, sizeof k, v, sizeof v));
+  TEST_ASSERT_FALSE(split_conf_line("Key =   ", k, sizeof k, v, sizeof v));
+  char small[4];
+  TEST_ASSERT_FALSE(split_conf_line("LongKeyName = 1", small, sizeof small, v, sizeof v));   // never truncated silently
+}
+
+void test_parse_int_strict(){
+  long n;
+  TEST_ASSERT_TRUE(parse_int_strict("1260", &n));  TEST_ASSERT_EQUAL(1260, n);
+  TEST_ASSERT_TRUE(parse_int_strict("-3600", &n)); TEST_ASSERT_EQUAL(-3600, n);
+  TEST_ASSERT_TRUE(parse_int_strict("+5", &n));    TEST_ASSERT_EQUAL(5, n);
+  TEST_ASSERT_FALSE(parse_int_strict("twenty", &n));   // toInt() gave 0: silently disabled the runaway check
+  TEST_ASSERT_FALSE(parse_int_strict("20min", &n));
+  TEST_ASSERT_FALSE(parse_int_strict("", &n));
+  TEST_ASSERT_FALSE(parse_int_strict("-", &n));
+  TEST_ASSERT_FALSE(parse_int_strict("1.5", &n));
+  TEST_ASSERT_FALSE(parse_int_strict("99999999999", &n));
+}
+
+void test_parse_float_strict(){
+  double d;
+  TEST_ASSERT_TRUE(parse_float_strict("1.2", &d));   TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1.2, d);
+  TEST_ASSERT_TRUE(parse_float_strict("120", &d));   TEST_ASSERT_DOUBLE_WITHIN(1e-9, 120, d);
+  TEST_ASSERT_TRUE(parse_float_strict("-0.5", &d));  TEST_ASSERT_DOUBLE_WITHIN(1e-9, -0.5, d);
+  TEST_ASSERT_TRUE(parse_float_strict(".5", &d));    TEST_ASSERT_DOUBLE_WITHIN(1e-9, 0.5, d);
+  TEST_ASSERT_FALSE(parse_float_strict("1.2.3", &d));
+  TEST_ASSERT_FALSE(parse_float_strict("abc", &d));
+  TEST_ASSERT_FALSE(parse_float_strict(".", &d));
+  TEST_ASSERT_FALSE(parse_float_strict("", &d));
+  TEST_ASSERT_FALSE(parse_float_strict("1e5", &d));
+}
+
+void test_parse_date_time(){
+  int a,b,c;
+  TEST_ASSERT_TRUE(parse_date("2026-12-10", &a,&b,&c)); TEST_ASSERT_EQUAL(2026,a); TEST_ASSERT_EQUAL(12,b); TEST_ASSERT_EQUAL(10,c);
+  TEST_ASSERT_TRUE(parse_date("2021.11.18", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_date("2022-05", &a,&b,&c));      // used to crash every boot (atoi(NULL))
+  TEST_ASSERT_FALSE(parse_date("2022-13-01", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_date("2022-02-00", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_date("1969-01-01", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_date("2022-01-01x", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_date("a very long string that would overflow a small buffer", &a,&b,&c));
+  TEST_ASSERT_TRUE(parse_time("23:59:59", &a,&b,&c)); TEST_ASSERT_EQUAL(23,a); TEST_ASSERT_EQUAL(59,c);
+  TEST_ASSERT_FALSE(parse_time("24:00:00", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_time("12:00", &a,&b,&c));
+  TEST_ASSERT_FALSE(parse_time("", &a,&b,&c));
+}
+
+void test_temp_stale_after_grace_plus_margin(){
+  // Reads happen every 1 s; within the grace count the old kiln_temp is kept on purpose. Beyond grace + 3 s
+  // without a good reading (dead timer, stuck read path) the firing must stop - the heartbeat can't see this.
+  TEST_ASSERT_FALSE(temp_stale(10000, 10000, 0));
+  TEST_ASSERT_FALSE(temp_stale(13000, 10000, 0));
+  TEST_ASSERT_TRUE(temp_stale(13001, 10000, 0));
+  TEST_ASSERT_FALSE(temp_stale(18000, 10000, 5));
+  TEST_ASSERT_TRUE(temp_stale(18001, 10000, 5));
+  TEST_ASSERT_FALSE(temp_stale(1000, 0xFFFFFC18u, 0));   // millis() wrap: last ok 1 s before the wrap, 2 s ago
+  TEST_ASSERT_TRUE(temp_stale(2001, 0xFFFFFC18u, 0));    // 3.001 s ago
+}
+
+void test_ct_window_validity(){
+  // A measurement window preempted by the control task has a sampling hole: its RMS is wrong, so it's no evidence
+  TEST_ASSERT_TRUE(ct_window_ok(800, 200));
+  TEST_ASSERT_TRUE(ct_window_ok(100, 1000));
+  TEST_ASSERT_FALSE(ct_window_ok(800, 1001));   // > 1 ms gap (6% of a 60 Hz cycle)
+  TEST_ASSERT_FALSE(ct_window_ok(99, 100));     // too few samples
+  TEST_ASSERT_FALSE(ct_window_ok(0, 0));
+}
+
 void test_tc_type_codes(){
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('K'));
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('k'));
@@ -808,6 +922,15 @@ int main(int, char **){
   RUN_TEST(test_ct_off_check_cannot_be_disabled_by_zero_min);
 
   RUN_TEST(test_load_refused_while_program_active);
+  RUN_TEST(test_ramp_setpoint_never_passes_step_target);
+  RUN_TEST(test_ramp_setpoint_already_past_target_is_pulled_back);
+  RUN_TEST(test_step_deadline_with_monotonic_seconds);
+  RUN_TEST(test_conf_line_split);
+  RUN_TEST(test_parse_int_strict);
+  RUN_TEST(test_parse_float_strict);
+  RUN_TEST(test_parse_date_time);
+  RUN_TEST(test_temp_stale_after_grace_plus_margin);
+  RUN_TEST(test_ct_window_validity);
   RUN_TEST(test_tc_type_codes);
   RUN_TEST(test_tc_cr0_expected);
   RUN_TEST(test_tc_decode_temperatures);

@@ -190,11 +190,11 @@ void setup() {
   // Generate log index after cleanup
   Generate_LOGS_INDEX();
 
-  // Setup program module
-  Program_Setup();
-
-  // Setup all sensors/relays
+  // Setup all sensors/relays - BEFORE the control task starts reading them
   Setup_Addons();
+
+  // Setup program module (starts the control task and the 1 Hz timer)
+  Program_Setup();
 }
 
 

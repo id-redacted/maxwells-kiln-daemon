@@ -14,7 +14,6 @@ static_assert(TEMPLATE_PLACEHOLDER == '~', "ESPAsyncWebServer must be built with
 
 // Other variables
 //
-String template_str;  // Stores template pareser output
 char *Errors;         // pointer to string if there are some errors during POST
 
 //flag to use from web update to reboot the ESP
@@ -29,12 +28,57 @@ AsyncWebServer server(80);
 **
 */
 
+// Escape text for HTML element content and attribute values (program descriptions, names, prefs strings)
+//
+String html_escape(const String& in){
+String out;
+  out.reserve(in.length()+8);
+  for(size_t i=0;i<in.length();i++){
+    char c=in[i];
+    switch(c){
+      case '&': out+="&amp;"; break;
+      case '<': out+="&lt;"; break;
+      case '>': out+="&gt;"; break;
+      case '"': out+="&quot;"; break;
+      case '\'': out+="&#39;"; break;
+      default: out+=c;
+    }
+  }
+  return out;
+}
+
+
+// CSRF guard for state-changing requests: if the browser says where the request came from (Origin, or Referer),
+// it must be this device. Requests with neither header (curl, scripts) still need the password.
+//
+bool _sameOrigin(AsyncWebServerRequest *request){
+  if(!request->hasHeader("Host")) return false;
+  String self=String("http://")+request->getHeader("Host")->value();
+  if(request->hasHeader("Origin")){
+    String o=request->getHeader("Origin")->value();
+    if(o!=self){
+      DBG dbgLog(LOG_ERR,"[HTTP] Refused cross-site request: Origin '%s' for %s\n",o.c_str(),request->url().c_str());
+      return false;
+    }
+    return true;
+  }
+  if(request->hasHeader("Referer")){
+    String r=request->getHeader("Referer")->value();
+    if(r!=self && !r.startsWith(self+"/")){
+      DBG dbgLog(LOG_ERR,"[HTTP] Refused cross-site request: Referer '%s' for %s\n",r.c_str(),request->url().c_str());
+      return false;
+    }
+  }
+  return true;
+}
+
+
 // Template preprocessor for preferences - preferences.html
 //
 String Preferences_parser(const String& var){
 
-      if(var=="WiFi_SSID") return String(Prefs[PRF_WIFI_SSID].value.str);
- else if(var=="WiFi_Password") return String(Prefs[PRF_WIFI_PASS].value.str);
+      if(var=="WiFi_SSID") return html_escape(Prefs[PRF_WIFI_SSID].value.str);
+ else if(var=="WiFi_Password") return html_escape(Prefs[PRF_WIFI_PASS].value.str);
  else if(var=="WiFi_Mode0" && Prefs[PRF_WIFI_MODE].value.uint8==0) return "checked";
  else if(var=="WiFi_Mode1" && Prefs[PRF_WIFI_MODE].value.uint8==1) return "checked";
  else if(var=="WiFi_Mode2" && Prefs[PRF_WIFI_MODE].value.uint8==2) return "checked";
@@ -44,16 +88,16 @@ String Preferences_parser(const String& var){
  else if(var=="HTTP_Local_JS0" && Prefs[PRF_HTTP_JS_LOCAL].value.uint8==0) return "checked";
  else if(var=="HTTP_Local_JS1" && Prefs[PRF_HTTP_JS_LOCAL].value.uint8==1) return "checked";
  
- else if(var=="Auth_Username") return String(Prefs[PRF_AUTH_USER].value.str);
- else if(var=="Auth_Password") return String(Prefs[PRF_AUTH_PASS].value.str);
+ else if(var=="Auth_Username") return html_escape(Prefs[PRF_AUTH_USER].value.str);
+ else if(var=="Auth_Password") return html_escape(Prefs[PRF_AUTH_PASS].value.str);
  
- else if(var=="NTP_Server1") return String(Prefs[PRF_NTPSERVER1].value.str);
- else if(var=="NTP_Server2") return String(Prefs[PRF_NTPSERVER2].value.str);
- else if(var=="NTP_Server3") return String(Prefs[PRF_NTPSERVER3].value.str);
- else if(var=="GMT_Offset_sec") return String(Prefs[PRF_GMT_OFFSET].value.int16);
+ else if(var=="NTP_Server1") return html_escape(Prefs[PRF_NTPSERVER1].value.str);
+ else if(var=="NTP_Server2") return html_escape(Prefs[PRF_NTPSERVER2].value.str);
+ else if(var=="NTP_Server3") return html_escape(Prefs[PRF_NTPSERVER3].value.str);
+ else if(var=="GMT_Offset_sec") return String(Prefs[PRF_GMT_OFFSET].value.int32);
  else if(var=="Daylight_Offset_sec") return String(Prefs[PRF_DAYLIGHT_OFFSET].value.int16);
- else if(var=="Initial_Date") return String(Prefs[PRF_INIT_DATE].value.str);
- else if(var=="Initial_Time") return String(Prefs[PRF_INIT_TIME].value.str);
+ else if(var=="Initial_Date") return html_escape(Prefs[PRF_INIT_DATE].value.str);
+ else if(var=="Initial_Time") return html_escape(Prefs[PRF_INIT_TIME].value.str);
  
  else if(var=="MIN_Temperature") return String(Prefs[PRF_MIN_TEMP].value.uint8);
  else if(var=="MAX_Temperature") return String(Prefs[PRF_MAX_TEMP].value.uint16);
@@ -77,7 +121,7 @@ String Preferences_parser(const String& var){
  else if(var=="DBG_Syslog0" && Prefs[PRF_DBG_SYSLOG].value.uint8==0) return "selected";
  else if(var=="DBG_Syslog1" && Prefs[PRF_DBG_SYSLOG].value.uint8==1) return "selected";
  else if(var=="DBG_Syslog_Port") return String(Prefs[PRF_SYSLOG_PORT].value.uint16);
- else if(var=="DBG_Syslog_Srv") return String(Prefs[PRF_SYSLOG_SRV].value.str);
+ else if(var=="DBG_Syslog_Srv") return html_escape(Prefs[PRF_SYSLOG_SRV].value.str);
 
  else if(var=="ERRORS" && Errors){
   String out="<div class=error> There where errors: "+String(Errors)+"</div>";
@@ -201,7 +245,7 @@ String Debug_ESP32(const String& var){
 //
 void Generate_INDEX(){
 String tmp;
-template_str=String();
+String template_str;   // local: this used to be a global shared by the control, input and web tasks
 
   File index,tmpf,file;
 
@@ -230,7 +274,7 @@ template_str=String();
     template_str += "<td><a href=\""+tmp+"\" target=\"_blank\">"+String(Programs_DIR[a].filename)+"</a></td>";  
     template_str += "<td>"+String(Programs_DIR[a].filesize)+"</td>";
     if(file=SPIFFS.open(tmp.c_str(),"r")){
-      template_str += "<td>"+file.readStringUntil('\n')+"</td>";
+      template_str += "<td>"+html_escape(file.readStringUntil('\n'))+"</td>";   // file text - never raw HTML
       file.close();
     }else template_str += "<td> Error opening file to read description </td>";
     template_str += "<td><a href=/load.html?prog_name="+String(Programs_DIR[a].filename)+">load</a></td>";
@@ -257,7 +301,7 @@ template_str=String();
 //
 void Generate_LOGS_INDEX(){
 String tmp;
-template_str=String();
+String template_str;   // local: this used to be a global shared by the control, input and web tasks
 
   File index,tmpf,file;
 
@@ -286,7 +330,7 @@ template_str=String();
     template_str += "<td><a href=\""+tmp+"\" target=\"_blank\">"+String(Logs_DIR[a].filename)+"</a></td>";  
     template_str += "<td>"+String(Logs_DIR[a].filesize)+"</td>";
     if(tmp.lastIndexOf(".log")>0 && (file=SPIFFS.open(tmp.c_str(),"r"))){
-      template_str += "<td>"+file.readStringUntil('\n')+"</td>";
+      template_str += "<td>"+html_escape(file.readStringUntil('\n'))+"</td>";   // file text - never raw HTML
       file.close();
     }else template_str += "<td>  </td>";
     template_str += "</tr>\n";
@@ -355,7 +399,7 @@ char *str;
 String About_parser(const String& var) {
 String tmp;
 
-  template_str=String();
+  String template_str;   // local: this used to be a global shared by the control, input and web tasks
   DBG dbgLog(LOG_DEBUG,var.c_str());
   if (var == "VERSION"){
     template_str+=PVer;
@@ -363,7 +407,7 @@ String tmp;
     template_str+=PDate;
   }
   
-  DBG dbgLog(LOG_DEBUG,template_str.c_str());
+  DBG dbgLog(LOG_DEBUG,"%s",template_str.c_str());
   return template_str;
 }
 
@@ -373,11 +417,15 @@ String tmp;
 void handleUpload(AsyncWebServerRequest *request, String filename, size_t index, uint8_t *data, size_t len, bool final){
 static File newFile;
 static boolean abort=false;
-String tmp=String(PRG_Directory);
+String tmp=String(PRG_Directory)+"/"+UPLOAD_TMP_NAME;   // written to a temp file, renamed only after it validates
 
-
-  tmp.concat("/");
-  tmp.concat(filename.c_str());
+  // The request callback's _webAuth runs only AFTER the whole body - check auth (and origin) on every chunk here
+  if(!request->authenticate(Prefs[PRF_AUTH_USER].value.str,Prefs[PRF_AUTH_PASS].value.str,NULL,false) || !_sameOrigin(request)){
+    if(newFile) delete_file(newFile);
+    request->client()->abort();
+    return;
+  }
+  if(!index) abort=false;   // a new upload - a rejected earlier one must not poison it
 
   // Abort file upload if file is too large or there are some not allowed characters in program
   if(abort){
@@ -411,17 +459,17 @@ String tmp=String(PRG_Directory);
     }
 
     // Abort if filename is too long (otherwise esp will not write file to SPIFFS silently!)
-    if(tmp.length()>MAX_FILENAME){
+    if(filename.length()>MAX_PROGNAME || filename.length()+strlen(PRG_Directory)+1>MAX_FILENAME){
       DBG dbgLog(LOG_DEBUG,"[HTTP] Uploaded filename is too large! Aborting\n");
       request->send(406, "text/html", "<html><body><h1>Filename is too long!</h1> Current limit is "+String(MAX_FILENAME)+"letters for directory and filename, so program name can be only "+String(MAX_PROGNAME)+" <br><br><a href=/programs/>Return to programs view</a></body></html");
       abort=true;
       return;
     }
 
-    char tmp_filename[MAX_PROGNAME];
-    strcpy(tmp_filename,filename.c_str());
-    // Abort if filename contains not allowed characters or trys to overwrite index.html
-    if(!valid_filename(tmp_filename) || filename.compareTo("index.html")==0){
+    char tmp_filename[MAX_PROGNAME+1];
+    strlcpy(tmp_filename,filename.c_str(),sizeof(tmp_filename));
+    // Abort if filename contains not allowed characters or trys to overwrite index.html / the temp file
+    if(!valid_filename(tmp_filename) || filename.compareTo("index.html")==0 || filename.compareTo(UPLOAD_TMP_NAME)==0){
       DBG dbgLog(LOG_DEBUG,"[HTTP] Uploaded filename containg bad characters! Aborting\n");
       request->send(406, "text/html", "<html><body><h1>Filename is bad!</h1> Filename contains not allowed characters - use letters, numbers and . _ signs <br><br><a href=/programs/>Return to programs view</a></body></html");
       abort=true;
@@ -446,18 +494,18 @@ String tmp=String(PRG_Directory);
     DBG dbgLog(LOG_DEBUG,"[HTTP] UploadEnd: %s, %d B\n", newFile.name(), newFile.size());
     newFile.close();
 
-    char fname[22];
-    strcpy(fname,filename.c_str());
-    DBG dbgLog(LOG_INFO,"[HTTP] Checking uploaded program structure: '%s'\n",fname); 
+    char fname[MAX_PROGNAME+1]=UPLOAD_TMP_NAME;
+    DBG dbgLog(LOG_INFO,"[HTTP] Checking uploaded program structure: '%s' (as %s)\n",filename.c_str(),fname);
     uint8_t err=Load_program(fname);
     
-    if(err){  // program did not validate correctly
+    if(err){  // program did not validate correctly - an existing file of that name is untouched
       request->send(200, "text/html", "<html><body><h1>Program stucture is incorrect!</h1> Error code "+String(err)+".<br><br><a href=/programs/>Return to programs</a></body></html");
-      delete_file(newFile=SPIFFS.open( tmp.c_str(), "r"));  // we need to open file again - to close it with already existing function
+      SPIFFS.remove(tmp.c_str());
       DBG dbgLog(LOG_ERR,"[HTTP] Detailed program check failed!\n");
-      abort=true; // this will never happend...
-      request->redirect("/programs");
     }else{ // Everything went fine - commit file
+      String dest=String(PRG_Directory)+"/"+filename;
+      if(SPIFFS.exists(dest.c_str())) SPIFFS.remove(dest.c_str());
+      if(!SPIFFS.rename(tmp.c_str(),dest.c_str())) DBG dbgLog(LOG_ERR,"[HTTP] Could not rename uploaded program to %s\n",dest.c_str());
       Generate_INDEX();
       request->redirect("/programs");
     }
@@ -495,6 +543,8 @@ void GET_Handle_Delete(AsyncWebServerRequest *request){
 File tmpf;
 String tmps;
 
+  if(!_webAuth(request)) return;
+
   DBG dbgLog(LOG_DEBUG,"[HTTP]  Request type: %d\n",request->method());
   DBG dbgLog(LOG_DEBUG,"[HTTP]  Request url: %s\n",request->url().c_str());
 
@@ -505,6 +555,11 @@ String tmps;
   }
  
   const AsyncWebParameter* p = request->getParam("prog_name");
+  if(p->value().length()>MAX_PROGNAME || !valid_filename((char *)p->value().c_str())){   // was echoed raw into the page
+    tmpf.close();
+    request->redirect("/programs");
+    return;
+  }
   
   AsyncResponseStream *response = request->beginResponseStream("text/html");
   response->addHeader("Server","ESP Async Web Server");
@@ -527,6 +582,8 @@ String tmps;
 //
 void GET_Handle_Load(AsyncWebServerRequest *request){
 char prname[MAX_FILENAME];
+
+  if(!_sameOrigin(request) || !_webAuth(request)) return;   // state-changing GET: password and same-site only
 
   if(!request->hasParam("prog_name")){  // if no program to load - skip
     DBG dbgLog(LOG_ERR,"[HTTP] Failed to load program - no program name");
@@ -563,7 +620,7 @@ char prname[MAX_FILENAME];
 void handlePrefs(AsyncWebServerRequest *request){
 boolean save=false;
 
-  if(!_webAuth(request)) return;
+  if(!_sameOrigin(request) || !_webAuth(request)) return;
 
   int params = request->params();
   for(int i=0;i<params;i++){
@@ -606,12 +663,13 @@ void handleIndexPost(AsyncWebServerRequest *request){
 int params = request->params();
 
   if(!_webAuth(request)) return;
+  bool same_site=_sameOrigin(request);   // starting/resuming/acknowledging needs it; stopping (End/Abort/Pause) never refused
 
   for(int i=0;i<params;i++){
     const AsyncWebParameter* p = request->getParam(i);
     if(p->isPost()){
       DBG dbgLog(LOG_DEBUG,"[HTTP] Index post parser: POST[%s]: %s\n", p->name().c_str(), p->value().c_str());
-      if(p->name().equalsIgnoreCase("prog_start")){ // start program
+      if(p->name().equalsIgnoreCase("prog_start") && same_site){ // start program
         if(Program_run_state==PR_PAUSED) RESUME_Program();
         else START_Program();
       }else if(p->name().equalsIgnoreCase("prog_pause") && Program_run_state==PR_RUNNING){
@@ -620,7 +678,7 @@ int params = request->params();
         END_Program();
       }else if(p->name().equalsIgnoreCase("prog_abort")){
         ABORT_Program(PR_ERR_USER_ABORT);
-      }else if(p->name().equalsIgnoreCase("alarm_ack")){
+      }else if(p->name().equalsIgnoreCase("alarm_ack") && same_site){
         ACK_Alarm();
       }
     }
@@ -675,6 +733,7 @@ struct tm timeinfo, *tmm;
 char *screenshot;
 void out(const char *s){strcat(screenshot,s);}
 void do_screenshot(AsyncWebServerRequest *request){
+  if(!_webAuth(request)) return;
 
   screenshot=(char *)MALLOC(SCREEN_W*SCREEN_H*2*sizeof(char)+1);
   if(screenshot==NULL){
@@ -700,20 +759,33 @@ void do_screenshot(AsyncWebServerRequest *request){
 // Funnctin handling firmware upload/update (from https://github.com/lbernstone/asyncUpdate/blob/master/AsyncUpdate.ino)
 //
 void handleDoUpdate(AsyncWebServerRequest *request, const String& filename, size_t index, uint8_t *data, size_t len, bool final) {
-size_t content_len;
-  
+  // The request callback's _webAuth runs only AFTER the body - so authenticate every chunk here, or anyone on the
+  // LAN could flash firmware. Never flash during a firing or with a latched alarm (it reboots at the end).
+  if(!request->authenticate(Prefs[PRF_AUTH_USER].value.str,Prefs[PRF_AUTH_PASS].value.str,NULL,false) || !_sameOrigin(request)
+     || program_is_active(Program_run_state) || Alarm.latched){
+    if(Update.isRunning()) Update.abort();
+    if(!index) DBG dbgLog(LOG_ERR,"[HTTP] Firmware update refused (auth/origin, active program or latched alarm)\n");
+    request->client()->abort();
+    return;
+  }
+
   if (!index){
     DBG dbgLog(LOG_INFO,"[HTTP] Beginning firmware update\n");
-    content_len = request->contentLength();
     // if filename includes spiffs, update the spiffs partition
     int cmd = (filename.indexOf("spiffs") > -1) ? U_SPIFFS : U_FLASH;
     if (!Update.begin(UPDATE_SIZE_UNKNOWN, cmd)) {
       Update.printError(Serial);
+      request->client()->abort();
+      return;
     }
   }
 
+  if (!Update.isRunning()) return;
   if (Update.write(data, len) != len) {
     Update.printError(Serial);
+    Update.abort();
+    request->client()->abort();
+    return;
   }
 
   if (final) {
@@ -733,6 +805,20 @@ size_t content_len;
 }
 
 
+// Files under /programs/ and /logs/ (password protected; a directory serves its index.html)
+//
+void Serve_dir_file(AsyncWebServerRequest *request){
+  if(!_webAuth(request)) return;
+  String path=request->url();
+  if(path.endsWith("/")) path+="index.html";
+  if(path.indexOf("..")>=0 || !SPIFFS.exists(path)){
+    request->send(404, "text/plain", "Not found");
+    return;
+  }
+  request->send(SPIFFS, path);
+}
+
+
 // Basic WEB authentication
 //
 bool _webAuth(AsyncWebServerRequest *request){
@@ -749,13 +835,18 @@ bool _webAuth(AsyncWebServerRequest *request){
 **
 */
 void SETUP_WebServer(void) {
+  if(!strcmp(Prefs[PRF_AUTH_PASS].value.str,"hotashell") || !strcmp(Prefs[PRF_WIFI_AP_PASS].value.str,"hotashell"))
+    DBG dbgLog(LOG_ERR,"[HTTP] !!! WARNING: web or access-point password is still the published default 'hotashell' - change Auth_Password / WiFi_AP_Pass in pidkiln.conf\n");
+
   // Route for root / web page
   server.on("/", HTTP_GET, [](AsyncWebServerRequest *request){
     request->redirect("/index.html");
   });
 
-  server.serveStatic("/index.html", SPIFFS, "/index.html").setAuthentication(Prefs[PRF_AUTH_USER].value.str,Prefs[PRF_AUTH_PASS].value.str);
-  server.serveStatic("/index_local.html", SPIFFS, "/index_local.html").setAuthentication(Prefs[PRF_AUTH_USER].value.str,Prefs[PRF_AUTH_PASS].value.str);
+  // Password-protected files go through _webAuth (current password). serveStatic().setAuthentication() copied the
+  // password at boot and kept accepting the old one after a change.
+  server.on("/index.html", HTTP_GET, [](AsyncWebServerRequest *request){ if(_webAuth(request)) request->send(SPIFFS, "/index.html"); });
+  server.on("/index_local.html", HTTP_GET, [](AsyncWebServerRequest *request){ if(_webAuth(request)) request->send(SPIFFS, "/index_local.html"); });
   
   server.on("/index.html", HTTP_POST, handleIndexPost);
   server.on("/index_local.html", HTTP_POST, handleIndexPost);
@@ -801,8 +892,10 @@ void SETUP_WebServer(void) {
   });
 
   // Set default file for programs to index.html - because webserver was programmed by some Windows @%$$# :/
-  server.serveStatic("/programs/", SPIFFS, "/programs/").setDefaultFile("index.html").setAuthentication(Prefs[PRF_AUTH_USER].value.str,Prefs[PRF_AUTH_PASS].value.str);
-  server.serveStatic("/logs/", SPIFFS, "/logs/").setDefaultFile("index.html").setAuthentication(Prefs[PRF_AUTH_USER].value.str,Prefs[PRF_AUTH_PASS].value.str);
+  server.on(AsyncURIMatcher::exact("/programs"), HTTP_GET, [](AsyncWebServerRequest *request){ request->redirect("/programs/"); });
+  server.on(AsyncURIMatcher::exact("/logs"), HTTP_GET, [](AsyncWebServerRequest *request){ request->redirect("/logs/"); });
+  server.on("/programs/*", HTTP_GET, Serve_dir_file);
+  server.on("/logs/*", HTTP_GET, Serve_dir_file);
 
   // Upload new programs
   server.on("/upload", HTTP_POST, [](AsyncWebServerRequest *request){
@@ -850,7 +943,7 @@ void SETUP_WebServer(void) {
   server.serveStatic("/icons/", SPIFFS, "/icons/");
   server.serveStatic("/js/", SPIFFS, "/js/");
   server.serveStatic("/css/", SPIFFS, "/css/");
-  server.serveStatic(PREFS_FILE, SPIFFS, PREFS_FILE).setAuthentication(Prefs[PRF_AUTH_USER].value.str,Prefs[PRF_AUTH_PASS].value.str);
+  server.on(PREFS_FILE, HTTP_GET, [](AsyncWebServerRequest *request){ if(_webAuth(request)) request->send(SPIFFS, PREFS_FILE, "text/plain"); });
   server.serveStatic("/favicon.ico", SPIFFS, "/icons/heat.png");
 
   server.onNotFound([](AsyncWebServerRequest *request){
