@@ -437,6 +437,9 @@ void START_Program(){
   Program_run_state=PR_RUNNING;
   Program_start_temp=kiln_temp;
   Energy_Usage=0;
+#ifdef ENERGY_MON_PIN
+  CT_Low_Warnings=0;
+#endif
   Program_error=0;
   TempA_errors=TempB_errors=0;  // Reset temperature errors
   Reset_Runaway_Check();
@@ -546,8 +549,13 @@ uint32_t now;
       }
 #endif
 #ifdef ENERGY_MON_PIN
-      if(cnt1==4){
-        Read_Energy_INPUT();
+      // CT saw current while the heater is commanded OFF (Power_Loop sets this every 500 ms while it persists)
+      if(CT_Fault==CT_CURRENT_WHEN_OFF){
+        CT_Fault=CT_OK;
+        if(program_is_active(Program_run_state) || !Alarm.latched)
+          DBG dbgLog(LOG_ERR,"[PRG] !!! Heater current %.1f A while commanded OFF - welded contactor or wiring fault\n",(float)CT_Irms);
+        if(program_is_active(Program_run_state)) ABORT_Program(PR_ERR_CURRENT_WHEN_OFF);   // opens the safety contactor
+        else START_Alarm(PR_ERR_CURRENT_WHEN_OFF);   // idle and still current: both contactors / wiring - hardware must act
       }
 #endif
       // Do Main view screen refreshing if there is a program and if it's running

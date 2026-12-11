@@ -253,6 +253,10 @@ char tmp[30];
         Prefs[PRF_ERROR_GRACE_COUNT].type=UINT8;
         Prefs[PRF_ERROR_GRACE_COUNT].value.uint8=0;
         break;
+      case PRF_CT_ON_MIN:   // A - warn if heater current is below this while ON (failed element). 0 = no warning
+        Prefs[PRF_CT_ON_MIN].type=VFLOAT;
+        Prefs[PRF_CT_ON_MIN].value.vfloat=22.0;   // ~80% of a 28 A kiln - set from your own measurement, see pidkiln.conf
+        break;
 
       case PRF_DBG_SERIAL:
         Prefs[PRF_DBG_SERIAL].type=UINT8;

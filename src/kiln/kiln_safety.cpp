@@ -2,6 +2,7 @@
 ** Pure safety / control logic - see kiln_safety.h. Bodies moved unchanged from the .ino files.
 */
 #include "kiln_safety.h"
+#include <math.h>
 
 void AlarmLatch::trip(uint8_t why){
   if(!latched){
@@ -113,6 +114,38 @@ bool Heartbeat::update(uint32_t now_ms, bool active, uint16_t half_period_ms){
     last_toggle_ms=now_ms;
   }
   return level;
+}
+
+
+double RmsAccumulator::rms() const {
+  if(!n) return 0;
+  double mean=sum/n;
+  double var=sumsq/n - mean*mean;
+  return var>0 ? sqrt(var) : 0;
+}
+
+uint8_t CurrentCheck::update(double irms_a, bool heater_cmd_on, uint32_t ms_since_change,
+                             double off_max_a, double on_min_a, uint32_t settle_ms, uint8_t confirm){
+  if(ms_since_change < settle_ms) return CT_OK;          // too close to a switch - no evidence either way
+
+  if(!heater_cmd_on){
+    if(irms_a > off_max_a){
+      if(off_count<confirm) off_count++;
+      if(off_count>=confirm) return CT_CURRENT_WHEN_OFF;
+    }else off_count=0;
+  }else{
+    if(on_min_a>0 && irms_a < on_min_a){
+      if(low_count<confirm) low_count++;
+      if(low_count>=confirm && !low_reported){
+        low_reported=true;
+        return CT_LOW_CURRENT_WHEN_ON;
+      }
+    }else{
+      low_count=0;
+      low_reported=false;
+    }
+  }
+  return CT_OK;
 }
 
 
