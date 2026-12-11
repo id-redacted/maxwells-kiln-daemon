@@ -5,6 +5,7 @@
 #include "src/kiln/kiln_types.h"
 #include "src/kiln/kiln_safety.h"
 #include "src/kiln/kiln_config.h"
+#include "src/kiln/kiln_control.h"
 
 /* 
 ** Some definitions - usually you should not edit this, but you may want to
@@ -201,7 +202,14 @@ int Program_run_step=-1;          // at which step are we now... (has to be it -
 uint16_t Program_start_temp=0;    // temperature on start of the program
 uint8_t Program_error=0;          // if program finished with errors - remember number
 byte TempA_errors=0,TempB_errors=0; // how many temperature read errors we have skipped
-volatile uint32_t TempA_last_ok_ms=0;  // millis() of the last good kiln temperature reading (freshness check)
+volatile uint32_t TempA_last_ok_ms=0;
+// Command queue: web/LCD -> Program_Loop (the only task that changes program state and drives the outputs)
+#define CONTROL_QUEUE_LEN 16
+QueueHandle_t Control_Queue=NULL;
+TaskHandle_t Control_Task=NULL;
+volatile uint8_t Pending_abort_err=0;     // set if an ABORT couldn't be queued (queue full) - the loop still acts on it
+volatile bool Pending_end=false;          // same for END
+boolean Control_Request(CONTROL_CMD cmd, uint8_t arg=0, uint16_t temp=0, uint16_t togo=0, uint16_t dwell=0);   // PIDKiln_program.ino  // millis() of the last good kiln temperature reading (freshness check)
 
 PROGRAM_RUN_STATE Program_run_state=PR_NONE; // running program state
 const char *Prog_Run_Names[] = {"unknown","Ready","Running","Paused","Aborted","Ended","Waiting"};

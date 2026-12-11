@@ -605,7 +605,7 @@ char prname[MAX_FILENAME];
   strlcpy(prname,p->value().c_str(),sizeof(prname));
   if(!Load_program(prname)){
     request->redirect("/index.html");
-    Load_program_to_run();
+    Control_Request(CMD_LOAD);   // the control task copies the staged program into the run program
     return;
   }else{
     DBG dbgLog(LOG_ERR,"[HTTP] Failed to load program - Load_program() failed");
@@ -669,17 +669,17 @@ int params = request->params();
     const AsyncWebParameter* p = request->getParam(i);
     if(p->isPost()){
       DBG dbgLog(LOG_DEBUG,"[HTTP] Index post parser: POST[%s]: %s\n", p->name().c_str(), p->value().c_str());
+      // Queued for Program_Loop (the control task executes and re-checks them) - never run from this task
       if(p->name().equalsIgnoreCase("prog_start") && same_site){ // start program
-        if(Program_run_state==PR_PAUSED) RESUME_Program();
-        else START_Program();
-      }else if(p->name().equalsIgnoreCase("prog_pause") && Program_run_state==PR_RUNNING){
-        PAUSE_Program();
-      }else if(p->name().equalsIgnoreCase("prog_end") && program_is_active(Program_run_state)){
-        END_Program();
+        Control_Request(Program_run_state==PR_PAUSED ? CMD_RESUME : CMD_START);
+      }else if(p->name().equalsIgnoreCase("prog_pause")){
+        Control_Request(CMD_PAUSE);
+      }else if(p->name().equalsIgnoreCase("prog_end")){
+        Control_Request(CMD_END);
       }else if(p->name().equalsIgnoreCase("prog_abort")){
-        ABORT_Program(PR_ERR_USER_ABORT);
+        Control_Request(CMD_ABORT, PR_ERR_USER_ABORT);
       }else if(p->name().equalsIgnoreCase("alarm_ack") && same_site){
-        ACK_Alarm();
+        Control_Request(CMD_ACK_ALARM);
       }
     }
   }
