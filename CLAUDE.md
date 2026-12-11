@@ -115,6 +115,8 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
   watchdog timeout.
 - `SAFETY_Check()` (min/max temp, housing temp, runaway) runs only about every 10 s (`cnt1==6`). Thermocouple read errors abort immediately
   unless `MAX31855_Error_Grace_Count` > 0. Within the grace count the stale `kiln_temp` is kept.
+- **Step timing is monotonic:** `Program_calculate_steps` uses `mono_s()` (`esp_timer`) with `step_ended()`, not `time()`. The wall clock is only for display, ETA and logs.
+  A ramp's set point is clamped at the step target (`ramp_setpoint`). `Setup_start_date()` only sets the clock once, at boot, and a WiFi reconnect leaves it alone.
 - `kiln_temp` is low-pass filtered (0.9/0.1 at 1 Hz, about 10 s time constant), which lags the real temperature.
 - A failed SPIFFS mount returns early from `setup()`. Outputs stay LOW, but the device appears dead with no error shown.
 - `disableCore0WDT()/disableCore1WDT()` after the TWDT reconfigure are redundant, and they may log "failed to remove IDLE task".

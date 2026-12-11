@@ -28,6 +28,8 @@ struct tm mytm;
 uint8_t pos;
 char *tmp,msg[20];
 
+  if(time(NULL) > 1500000000) return;   // clock already set (boot or NTP) - never move it again, e.g. on a WiFi reconnect
+
   strcpy(msg,Prefs[PRF_INIT_DATE].value.str);
   tmp=strtok(msg,".-:");
   DBG dbgLog(LOG_INFO,"[NET] Y:%s ",tmp);
