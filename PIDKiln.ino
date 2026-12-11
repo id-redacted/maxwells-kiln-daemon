@@ -104,14 +104,19 @@ char c;
 void setup() {
   char msg[MAX_CHARS_PL];
 
-// This should disable watchdog killing asynctcp and others - one of this should work :)
-// This is not recommended, but if Webserver/AsyncTCP will hang (that has happen to me) - this will at least do not reset the device (and potentially ruin program).
-// ESP32 will continue to work properly even in AsynTCP will hang - there will be no HTTP connection. If you do not like this - comment out next 6 lines.
+  // Drive all heater/alarm outputs LOW before anything else (WiFi connect, SPIFFS mount etc. can take seconds).
+  // External pull-down resistors are still required to cover the reset/boot window before this line runs.
+  Setup_Outputs_Safe();
+
+// Task watchdog: idle tasks are unsubscribed (so a hung Webserver/AsyncTCP does not reset the device and ruin
+// a firing), but the watchdog itself stays enabled with panic/reset. Program_Loop() subscribes itself in its task,
+// so a hung control loop resets the ESP32 instead of leaving the heater relay frozen ON.
   esp_task_wdt_config_t config = {
-    .timeout_ms = 60* 1000,  //  60 seconds
-    .trigger_panic = true,     // Trigger panic if watchdog timer is not reset
+    .timeout_ms = CONTROL_WDT_TIMEOUT_MS,
+    .idle_core_mask = 0,         // do not watch idle tasks
+    .trigger_panic = true,       // panic (and reset) if a subscribed task stops feeding the watchdog
   };
-  esp_task_wdt_reconfigure(&config);
+  if(esp_task_wdt_reconfigure(&config)==ESP_ERR_INVALID_STATE) esp_task_wdt_init(&config);  // TWDT not started by core config - start it
   rtc_wdt_protect_off();
   rtc_wdt_disable();
   disableCore0WDT();
@@ -122,6 +127,12 @@ void setup() {
 
   // Serial port for debugging purposes
   initSerial();
+
+  // Make watchdog/brownout resets visible - a running program is NOT resumed after a reset
+  esp_reset_reason_t rst=esp_reset_reason();
+  if(rst==ESP_RST_TASK_WDT || rst==ESP_RST_INT_WDT || rst==ESP_RST_WDT || rst==ESP_RST_PANIC || rst==ESP_RST_BROWNOUT){
+    DBG dbgLog(LOG_ERR,"[MAIN] !!! Abnormal reset (reason %d) - any running program was stopped, heater outputs are OFF\n",(int)rst);
+  }
 
   // Initialize SPIFFS
   if (!SPIFFS.begin(FORMAT_SPIFFS_IF_FAILED)) {

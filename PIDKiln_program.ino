@@ -311,7 +311,8 @@ void END_Program(){
 //
 void ABORT_Program(uint8_t error){
 
-  if(Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED){
+  // PR_THRESHOLD is an active state too (PID keeps driving the heater) - aborts must work there as well
+  if(Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED || Program_run_state==PR_THRESHOLD){
     Program_error=error;
     DBG dbgLog(LOG_INFO,"[PRG] Aborting program with error: %d\n",Program_error);
     END_Program();
@@ -448,7 +449,8 @@ void START_Program(){
   Energy_Usage=0;
   Program_error=0;
   TempA_errors=TempB_errors=0;  // Reset temperature errors
-  
+  Reset_Runaway_Check();
+
   Enable_EMR();
 
   KilnPID.SetTunings(Prefs[PRF_PID_KP].value.vfloat,Prefs[PRF_PID_KI].value.vfloat,Prefs[PRF_PID_KD].value.vfloat,Prefs[PRF_PID_POE].value.uint8); // set actual PID parameters
@@ -469,9 +471,46 @@ void START_Program(){
 }
 
 
+// Thermal runaway / heating failure detection (Thermal_Runaway preference, minutes, 0 = disabled).
+// While the controller is trying to heat (set temperature 5C+ above kiln temperature), the kiln must gain
+// another 5C within the window - otherwise abort. Catches failed elements, a dislodged thermocouple
+// (reads low while heater runs at 100%) and an open contactor/relay.
+//
+#define RUNAWAY_MIN_DELTA 5.0   // C - set_temp must be this much above kiln_temp to count as "heating"
+#define RUNAWAY_MIN_RISE  5.0   // C - required rise within the window
+static uint32_t Runaway_start_ms=0;  // 0 = window not running
+static double Runaway_base_temp=0;
+
+void Reset_Runaway_Check(){
+  Runaway_start_ms=0;
+  Runaway_base_temp=0;
+}
+
+void Thermal_Runaway_Check(){
+uint16_t window_min=Prefs[PRF_THERMAL_RUN].value.uint16;
+uint32_t now=millis();
+
+  if(!window_min){ Reset_Runaway_Check(); return; }   // feature disabled
+
+  if(set_temp - kiln_temp >= RUNAWAY_MIN_DELTA){       // we are asking for heat
+    if(!Runaway_start_ms){                             // start new window
+      Runaway_start_ms=now;
+      Runaway_base_temp=kiln_temp;
+    }else if(kiln_temp >= Runaway_base_temp+RUNAWAY_MIN_RISE){   // making progress - restart window from here
+      Runaway_start_ms=now;
+      Runaway_base_temp=kiln_temp;
+    }else if(now-Runaway_start_ms > (uint32_t)window_min*60000UL){
+      DBG dbgLog(LOG_ERR,"[PRG] Safety check failed - no %.0fC rise in %d min while heating (kiln:%.1f set:%.1f)\n",RUNAWAY_MIN_RISE,window_min,kiln_temp,set_temp);
+      ABORT_Program(PR_ERR_THERMAL_RUNAWAY);
+    }
+  }else Reset_Runaway_Check();                        // at/above setpoint, dwell reached or cooling - nothing to watch
+}
+
+
 // Check all possible safety measures - if something is wrong - abort
 //
 void SAFETY_Check(){
+  Thermal_Runaway_Check();
   if(kiln_temp<Prefs[PRF_MIN_TEMP].value.uint8){
     DBG dbgLog(LOG_ERR,"[PRG] Safety check failed - MIN temperature < %d\n",Prefs[PRF_MIN_TEMP].value.uint8);
     ABORT_Program(PR_ERR_TOO_COLD);
@@ -492,8 +531,14 @@ void Program_Loop(void * parameter){
 static uint16_t cnt1=0;
 uint32_t now;
 
+  // Subscribe this (and only this) task to the task watchdog - see CONTROL_WDT_TIMEOUT_MS
+  if(esp_task_wdt_add(NULL)!=ESP_OK){
+    DBG dbgLog(LOG_ERR,"[PRG] !!! Failed to subscribe control loop to task watchdog\n");
+  }
+
  for(;;){
 
+    esp_task_wdt_reset();   // feed watchdog - if this loop hangs, ESP32 resets and heater outputs go OFF
     now = millis();
  
     // Interrupts triggered ones per second
@@ -580,13 +625,14 @@ void Program_Setup(){
 //  Load_program("test_up_down.txt");
 //  Load_program_to_run();
 
+  // Control loop runs alone-ish on core 1 (WiFi/network stack is on core 0), above UI/network task priorities.
   xTaskCreatePinnedToCore(
-//  xTaskCreate(
-              Program_Loop,    /* Task function. */
-              "Program_loop",  /* String with name of task. */
-              8192,            /* Stack size in bytes. */
-              NULL,            /* Parameter passed as input of the task */
-              1,               /* Priority of the task. */
-              NULL,0);         /* Task handle. */
+              Program_Loop,          /* Task function. */
+              "Program_loop",        /* String with name of task. */
+              8192,                  /* Stack size in bytes. */
+              NULL,                  /* Parameter passed as input of the task */
+              CONTROL_TASK_PRIORITY, /* Priority of the task. */
+              NULL,                  /* Task handle. */
+              CONTROL_TASK_CORE);    /* Core */
                     
 }

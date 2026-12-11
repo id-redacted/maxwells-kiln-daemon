@@ -236,6 +236,24 @@ void START_Alarm(){
 }
 
 
+// Put all heater relays and the alarm into a known OFF state. Called first thing in setup().
+//
+void Setup_Outputs_Safe(){
+  // ESP32 core 3.x ignores digitalWrite() before pinMode(); the output latch resets to 0, so pins come up LOW.
+  pinMode(EMR_RELAY_PIN, OUTPUT);
+  digitalWrite(EMR_RELAY_PIN, LOW);
+  pinMode(SSR1_RELAY_PIN, OUTPUT);
+  digitalWrite(SSR1_RELAY_PIN, LOW);
+#ifdef SSR2_RELAY_PIN
+  pinMode(SSR2_RELAY_PIN, OUTPUT);
+  digitalWrite(SSR2_RELAY_PIN, LOW);
+#endif
+  pinMode(ALARM_PIN, OUTPUT);
+  digitalWrite(ALARM_PIN, LOW);
+  SSR_On=false;
+}
+
+
 void Setup_Addons(){
   pinMode(EMR_RELAY_PIN, OUTPUT);
   pinMode(SSR1_RELAY_PIN, OUTPUT);
