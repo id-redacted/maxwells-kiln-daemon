@@ -659,6 +659,29 @@ void test_ct_window_validity(){
   TEST_ASSERT_FALSE(ct_window_ok(0, 0));
 }
 
+/*
+** Boot: persisted firing flag + persisted alarm latch (NVS) -> which alarm to latch
+*/
+void test_boot_clean_start_has_no_alarm(){
+  TEST_ASSERT_EQUAL_UINT8(0, boot_alarm_reason(false, 0, false));
+}
+
+void test_boot_power_loss_mid_firing_latches_alarm(){
+  // ESP_RST_POWERON is not "abnormal" - only the persisted firing flag shows a firing was cut short
+  TEST_ASSERT_EQUAL_UINT8(PR_ERR_FIRING_INTERRUPTED, boot_alarm_reason(true, 0, false));
+}
+
+void test_boot_abnormal_reset_latches_alarm(){
+  TEST_ASSERT_EQUAL_UINT8(PR_ERR_ABNORMAL_RESET, boot_alarm_reason(false, 0, true));
+  TEST_ASSERT_EQUAL_UINT8(PR_ERR_ABNORMAL_RESET, boot_alarm_reason(true, 0, true));   // more specific than "interrupted"
+}
+
+void test_boot_unacknowledged_alarm_survives_power_cycle(){
+  // e.g. aborted for a thermocouple fault, then power-cycled before anyone looked: the ORIGINAL reason comes back
+  TEST_ASSERT_EQUAL_UINT8(PR_ERR_MAX31A_INT_ERR, boot_alarm_reason(false, PR_ERR_MAX31A_INT_ERR, false));
+  TEST_ASSERT_EQUAL_UINT8(PR_ERR_MAX31A_INT_ERR, boot_alarm_reason(true, PR_ERR_MAX31A_INT_ERR, true));
+}
+
 void test_tc_type_codes(){
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('K'));
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('k'));
@@ -931,6 +954,10 @@ int main(int, char **){
   RUN_TEST(test_parse_date_time);
   RUN_TEST(test_temp_stale_after_grace_plus_margin);
   RUN_TEST(test_ct_window_validity);
+  RUN_TEST(test_boot_clean_start_has_no_alarm);
+  RUN_TEST(test_boot_power_loss_mid_firing_latches_alarm);
+  RUN_TEST(test_boot_abnormal_reset_latches_alarm);
+  RUN_TEST(test_boot_unacknowledged_alarm_survives_power_cycle);
   RUN_TEST(test_tc_type_codes);
   RUN_TEST(test_tc_cr0_expected);
   RUN_TEST(test_tc_decode_temperatures);

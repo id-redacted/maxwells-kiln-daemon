@@ -290,6 +290,7 @@ void END_Program(){
   Program_run_state=PR_ENDED;
   KilnPID.SetMode(MANUAL);
   Force_Outputs_Off();
+  Persist_firing(false);
   Program_run_end=time(NULL);
   Close_log_file();
   set_temp=0;
@@ -306,8 +307,8 @@ void ABORT_Program(uint8_t error){
   if(program_is_active(Program_run_state)){
     // Latch the alarm and open both contactors BEFORE any state change: END_Program passes through PR_ENDED and
     // closes the log (slow SPIFFS), and a Start in that window must not be accepted.
-    START_Alarm(error);
     Force_Outputs_Off();
+    START_Alarm(error);   // latches first thing after the outputs (it also writes NVS - slower)
     Program_error=error;
     DBG dbgLog(LOG_INFO,"[PRG] Aborting program with error: %d\n",Program_error);
     END_Program();
@@ -474,6 +475,7 @@ void START_Program(){
     Init_log_file();
     Add_log_line();
   }
+  Persist_firing(true);   // found set at boot = this firing was cut short (power loss) -> alarm
   Program_run_state=PR_RUNNING;
 }
 

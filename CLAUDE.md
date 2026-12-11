@@ -159,10 +159,18 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
   on the LCD main screen when no program is loaded. The first reason is kept, and the web status line shows it.
 - `start_allowed()` refuses Start while the alarm is latched, while a program is active (Start used to restart a running program from step 1)
   and in `PR_NONE`. `Alarm_Timeout` is no longer used.
-- **Not detected:** a plain power loss mid-firing (`ESP_RST_POWERON`). That needs a persisted "program running" flag (NVS or RTC memory), which is a follow-up.
+- **Persisted in NVS** (namespace `pidkiln`, `Persist_*` in PIDKiln_addons.ino):
+  - `firing` is set in `START_Program` and cleared in `END_Program`.
+  - `alarm` is the latched reason, written by `START_Alarm` and cleared by `ACK_Alarm`.
+- **At boot**, `boot_alarm_reason()` (tested) picks what to latch, in this order:
+  1. an unacknowledged alarm, with its original reason;
+  2. an abnormal reset (error 14);
+  3. a firing that was cut short, which covers a plain power loss (error 17).
+  
+  A firing is never resumed. If NVS doesn't open, the boot log says power loss won't be detected.
 - Error numbers (`PROGRAM_ERROR_STATE`): 0 file load, 1 line too long, 2 bad char, 3 too hot, 4 too cold, 5 housing too hot,
   6 TC-A not connected, 7 TC-A error, 8 TC-A probe, 9 TC-B not connected, 10 TC-B error, 11 TC-B probe, 12 user abort,
-  13 thermal runaway, 14 abnormal reset, 15 current while OFF, 16 temperature stale. These are not the program-file error codes, which are listed above.
+  13 thermal runaway, 14 abnormal reset, 15 current while OFF, 16 temperature stale, 17 firing interrupted (power loss). These are not the program-file error codes, which are listed above.
 
 ## CT current checks
 - **Reading the CT:** GPIO33 (ADC1). `Power_Loop` is the only reader. Every 500 ms it samples `analogReadMilliVolts` for 2 whole mains cycles
@@ -234,7 +242,9 @@ Use LEDs or a lamp load on the relay-driver outputs, never the kiln. Scope or lo
   2. With the alarm latched, press Start on the web page and on the LCD. Nothing starts and the outputs stay OFF. Acknowledge, and ALARM goes LOW and Start works.
   3. With the hang build, let the task watchdog reset the board. After boot, ALARM is HIGH with error 14 and must be acknowledged.
      The ALARM pin glitches LOW briefly during boot until the alarm is asserted, so check this on the scope.
-  4. Power-cycle normally (power-on reset). No alarm is raised, which is a known gap.
+  4. Power-cycle with no program running. No alarm is raised.
+  5. Start a lamp-load program, then pull the power. On power-up, ALARM is HIGH with error 17, nothing restarts, and both outputs stay LOW. Acknowledge it.
+  6. Abort a program (error 12) and power-cycle before acknowledging. The alarm comes back as error 12.
 - Runaway: disconnect the lamp load or pull the thermocouple from the heat source while heat is requested. Expect an abort after `Thermal_Runaway` minutes.
 - Force `PR_THRESHOLD`, then abort and "End" from web and LCD. Both outputs must go OFF.
 - CT checks: lamp load through the contactors, with the CT around one lamp lead. Use several turns through the CT to get a meaningful current from a lamp.
