@@ -35,6 +35,7 @@ typedef enum {
   PR_ERR_THERMAL_RUNAWAY, // heating requested but temperature did not rise within Thermal_Runaway minutes (failed element, dislodged thermocouple)
   PR_ERR_ABNORMAL_RESET,  // ESP32 came up after a watchdog/panic/brownout reset - a firing may have been cut short
   PR_ERR_CURRENT_WHEN_OFF,// CT measured heater current while the outputs command it OFF (welded contactor, wiring fault)
+  PR_ERR_TEMP_STALE,      // no good kiln temperature reading for grace + 3 s while firing (read path stopped)
   PR_ERR_end
 } PROGRAM_ERROR_STATE;
 
