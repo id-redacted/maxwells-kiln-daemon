@@ -53,7 +53,7 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
 
 ## Tests
 - `pio test -e native` runs host unit tests (Unity 2.6.1, `-Werror`) for the plain C++ core in `src/kiln/`, which has no Arduino, FreeRTOS or I/O.
-  CI runs them before the firmware build.
+  CI runs them before the firmware build. It also builds `env:wrover_variants` (`-DTC_LEGACY_MAX31855 -DNO_CT -DNO_HOUSING_TC`) so the optional-hardware `#ifdef` paths keep compiling.
 - `src/kiln/kiln_types.h` holds the program state and error enums and `program_is_active()`. **Use `program_is_active()` for every
   "heater may be on" check.**
 - `src/kiln/kiln_safety.{h,cpp}` holds `RunawayDetector`, `check_limits`, the thermocouple grace counter, `RelayWindow` / `relay_on_time`, `CurrentCheck`, `decode_max31856` and `parse_program_line`.
