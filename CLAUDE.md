@@ -61,9 +61,9 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
 - **New safety logic goes into `src/kiln/` with tests first.** Keep hardware, globals and logging out of it.
 - The tests are characterisation tests: they pin current behaviour. "KNOWN BUG" tests document behaviour that a follow-up will fix.
   When fixing one, change the expectation in the same commit as the code.
-- Not covered yet, because it is still tangled with globals, `time()`, PID and SPIFFS: the state transitions in START/END/ABORT
-  (including "both outputs OFF"), `Program_calculate_steps` (ramp and step timing, THRESHOLD entry and exit) and prefs parsing. Tests for these
-  should arrive with the command-queue refactor. On-target tests (pin states through reset, the TWDT firing) need a bench board.
+- Covered: which command may run in which state (`command_allowed`), step-end and ramp-clamp helpers, and prefs/date parsing.
+  Not covered yet, because they still touch globals, PID and SPIFFS: the bodies of START/END/ABORT and the `Program_calculate_steps` state
+  machine (THRESHOLD entry and exit). On-target tests (pin states through reset, the TWDT firing) need a bench board.
 
 ## Hardware design (target)
 - ESP32-WROVER. Pins: SSR1 (control) GPIO19, EMR (safety) GPIO21, ALARM GPIO26, HEARTBEAT GPIO25; HSPI MOSI13/MISO12/CLK14;
@@ -107,9 +107,13 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
 5. Later: MQTT / Home Assistant, Orton cone-fire presets (rate-adjusted final temp), firing-log export.
 
 ## Known issues to keep in mind
-- **Unlocked shared state:** HTTP handlers (AsyncTCP task) call `START/END/ABORT/PAUSE_Program` and edit the program-state globals
-  while `Program_Loop` reads them. `END_Program` (SPIFFS log close) can run in the AsyncTCP task. Proposed fix: a FreeRTOS command
-  queue into the control task, so that only `Program_Loop` mutates program state and touches outputs.
+- **Command queue (done):** web, LCD and encoder never change program state, the PID or the outputs. They call `Control_Request(CMD_...)`
+  (`src/kiln/kiln_control.h`). `Program_Loop` runs `Control_Process()` at the start of each iteration and executes each request if
+  `command_allowed()` (tested) passes for the live state. END and ABORT also call `Force_Outputs_Off()` in the requesting task first,
+  which keeps working with a hung loop. If the queue is full, END and ABORT fall back to the `Pending_end` / `Pending_abort_err` flags.
+  `Control_task_check()` logs any START/END/ABORT/PAUSE/RESUME/load call made outside the control task. **New code must use `Control_Request`.**
+- **Still shared without a lock:** `Program_run` (freed by a load in the control task) is read by the LCD and web chart/JSON code.
+  The staged program (`Program[]`, `Program_name`, `Program_desc`) is written by `Load_program` in the web and input tasks.
 - **U8g2 is used from two tasks:** `Program_Loop` redraws the main view and the input task drives menus. There's no mutex.
 - SPIFFS log rotation (`Clean_LOGS`, `Generate_LOGS_INDEX`) runs inside the control loop at program start and end, so it must stay well under the 10 s
   watchdog timeout.
@@ -237,6 +241,11 @@ Use LEDs or a lamp load on the relay-driver outputs, never the kiln. Scope or lo
   4. Power-cycle normally (power-on reset). No alarm is raised, which is a known gap.
 - Runaway: disconnect the lamp load or pull the thermocouple from the heat source while heat is requested. Expect an abort after `Thermal_Runaway` minutes.
 - Force `PR_THRESHOLD`, then abort and "End" from web and LCD. Both outputs must go OFF.
+- Command queue:
+  1. Start, pause, resume, end, abort and acknowledge from both the web page and the LCD. Each takes effect within about 10 ms.
+     The serial log shows no "called outside the control task" errors.
+  2. Mid-firing, Load and Quick Program are refused ("Command 7/8 refused in state 2").
+  3. With the bench hang build, press web Abort after the hang. SSR1 and EMR must go LOW at once, from the web task.
 - CT checks: lamp load through the contactors, with the CT around one lamp lead. Use several turns through the CT to get a meaningful current from a lamp.
   1. **Calibrate:** compare "CT: x A" in the debug log with a clamp meter, and adjust `CT_AMPS_PER_VOLT`.
      With the outputs OFF, the reading must stay well below 2 A (noise floor).

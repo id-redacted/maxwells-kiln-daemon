@@ -158,19 +158,19 @@ static int what=0;
   }
   if(ctrl==2){
     switch(what){
+      // Queued for Program_Loop, which executes and re-checks them (command_allowed)
       case 0:
-        if(Alarm.latched) ACK_Alarm();    // first press acknowledges the alarm, the next one starts
-        else START_Program();
+        if(Alarm.latched) Control_Request(CMD_ACK_ALARM);    // first press acknowledges the alarm, the next one starts
+        else Control_Request(CMD_START);
         break;
       case 1:
-        if(Program_run_state==PR_PAUSED) RESUME_Program();
-        else PAUSE_Program();
+        Control_Request(Program_run_state==PR_PAUSED ? CMD_RESUME : CMD_PAUSE);
         break;
       case 3:
-        if(program_is_active(Program_run_state)) END_Program();   // was unconditional: turned ABORTED/READY into ENDED
+        Control_Request(CMD_END);
         break;
       case 4:
-        ABORT_Program(PR_ERR_USER_ABORT);
+        Control_Request(CMD_ABORT, PR_ERR_USER_ABORT);
         break;
       default:
         break;
@@ -607,7 +607,7 @@ char msg[125],rest[125];  // this should be 5 lines with 125 chars..  it should 
       LCD_Display_program_full();
       return;
     }else if(prog_menu==P_LOAD){
-      Load_program_to_run();   // refused (and logged) while a program is active
+      Control_Request(CMD_LOAD);   // refused (and logged) by the control task while a program is active
       LCD_display_main_view();
       return;
     }
@@ -718,21 +718,8 @@ char msg[100];
       return;
     }else if(what==11){  // load program end exit
       DBG dbgLog(LOG_INFO,"[LCD] Replacing current program in memory - start");
-      // We need to define program here
-      if(!Initialize_program_to_run()){  // clear current program - refused while one is active
-        LCD_display_main_view();
-        return;
-      }
-      sprintf(msg,"Manually created quick program.");
-      DBG dbgLog(LOG_DEBUG,"[LCD] Replacing current program in memory:%d \n",strlen(msg));
-      Program_run_desc=(char *)MALLOC((strlen(msg)+1)*sizeof(char));
-      strcpy(Program_run_desc,msg);
-      sprintf(msg,"QuickProgram");
-      DBG dbgLog(LOG_DEBUG,"[LCD] Replacing current program in memory:%d \n",strlen(msg));
-      Program_run_name=(char *)MALLOC((strlen(msg)+1)*sizeof(char));
-      strcpy(Program_run_name,msg);
-      Update_program_step(0, qp[0], qp[1], qp[2]);
-      Program_run_state=PR_READY;
+      // The control task builds it (Quick_program_to_run) - refused while a program is active
+      Control_Request(CMD_QUICK, 0, qp[0], qp[1], qp[2]);
       LCD_display_main_view();
       return;
     }else if(what==10){
