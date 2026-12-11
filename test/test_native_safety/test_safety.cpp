@@ -545,6 +545,32 @@ void test_load_refused_while_program_active(){
   TEST_ASSERT_TRUE(load_allowed(PR_ABORTED));
 }
 
+void test_ramp_setpoint_never_passes_step_target(){
+  // Heating ramp: stops at the target even if the step end is late (clock jump, slow loop)
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1000.5, ramp_setpoint(1000.0, 0.5, 1186));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1186.0, ramp_setpoint(1185.8, 0.5, 1186));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1186.0, ramp_setpoint(1186.0, 0.5, 1186));
+  // Cooling ramp
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 899.5, ramp_setpoint(900.0, -0.5, 600));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 600.0, ramp_setpoint(600.2, -0.5, 600));
+  // Dwell (no increment) holds
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1186.0, ramp_setpoint(1186.0, 0, 1186));
+}
+
+void test_ramp_setpoint_already_past_target_is_pulled_back(){
+  // A set point already beyond the target in the ramp direction is clamped to the target, never pushed further
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 1186.0, ramp_setpoint(1250.0, 0.5, 1186));
+  TEST_ASSERT_DOUBLE_WITHIN(1e-9, 600.0, ramp_setpoint(550.0, -0.5, 600));
+}
+
+void test_step_deadline_with_monotonic_seconds(){
+  // step_elapsed: wrap-safe "has this step ended" on a monotonic seconds counter
+  TEST_ASSERT_FALSE(step_ended(1000, 1000+3600, 1000+3599));
+  TEST_ASSERT_TRUE(step_ended(1000, 1000+3600, 1000+3601));
+  TEST_ASSERT_FALSE(step_ended(1000, 1000+3600, 1000+3600));   // strictly after, like the old time(NULL)>end
+  TEST_ASSERT_FALSE(step_ended(1000, 1000+3600, 500));          // a counter going backwards never ends a step early
+}
+
 void test_tc_type_codes(){
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('K'));
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('k'));
@@ -808,6 +834,9 @@ int main(int, char **){
   RUN_TEST(test_ct_off_check_cannot_be_disabled_by_zero_min);
 
   RUN_TEST(test_load_refused_while_program_active);
+  RUN_TEST(test_ramp_setpoint_never_passes_step_target);
+  RUN_TEST(test_ramp_setpoint_already_past_target_is_pulled_back);
+  RUN_TEST(test_step_deadline_with_monotonic_seconds);
   RUN_TEST(test_tc_type_codes);
   RUN_TEST(test_tc_cr0_expected);
   RUN_TEST(test_tc_decode_temperatures);

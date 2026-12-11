@@ -178,6 +178,18 @@ TcReading decode_max31856(const uint8_t regs[16], uint8_t expect_cr0, uint8_t ex
 void max31856_fault_text(uint8_t sr, char *buf, unsigned len);
 
 /*
+** Program step timing - on a MONOTONIC seconds counter (esp_timer), never the wall clock: an NTP sync or a clock
+** reset mid-firing used to end steps early (full-power climb, short dwell) or never (endless dwell, ramp past target).
+*/
+// Has the step [start_s, end_s] ended at now_s? Strictly after end; a counter below start never ends it.
+inline bool step_ended(int64_t start_s, int64_t end_s, int64_t now_s){
+  return now_s >= start_s && now_s > end_s;
+}
+// Next ramp set point: set_c + incr_c, but never beyond the step target in the direction of the ramp
+// (a late step end holds the set point at the target instead of climbing on).
+double ramp_setpoint(double set_c, double incr_c, double target_c);
+
+/*
 ** Program file line "temp:togo:dwell" (degrees C : minutes : minutes).
 ** Exactly three non-empty fields of 1-5 digits, each <= 65535, temp <= max_temp. Reads exactly `len` bytes (no NUL
 ** needed). On failure out[] is all zero. Result codes are shown to the user (web upload page / LCD "Error: n"):

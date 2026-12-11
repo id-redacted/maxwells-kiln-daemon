@@ -345,14 +345,18 @@ void Program_recalculate_ETA(boolean dwell=false){
 
 // This is functional called every second - if program is running. It calculates temperature grow, sets targets etc.
 //
+// Monotonic seconds since boot - step timing only (time() is for display and logs: NTP/clock resets move it)
+int64_t mono_s(){ return esp_timer_get_time()/1000000LL; }
+
 void Program_calculate_steps(boolean prg_start=false){
-static time_t step_start,next_step_end;
+static int64_t step_start,next_step_end;
 static uint16_t cnt1=1,cnt2=1;
 static boolean is_it_dwell=false;
 
   if(prg_start){  // starting program - do some startup stuff
     Program_run_step=-1; cnt1=0;
-    next_step_end=0;         // there was no previous step - so it has ended NOW
+    step_start=mono_s();
+    next_step_end=step_start-1;   // there was no previous step - so it has ended NOW
     cnt2=999;                // make sure we will parse first step
     is_it_dwell=false;        // last step was dwell
   }
@@ -388,7 +392,7 @@ static boolean is_it_dwell=false;
     }
 
     // calculate next step
-    if(time(NULL)>next_step_end){
+    if(step_ended(step_start,next_step_end,mono_s())){
       DBG dbgLog(LOG_DEBUG,"[DBG] Calculating new step!\n");
       if(!is_it_dwell){  // we have finished full step togo+dwell (or this is first step)
         Program_run_step++; // lets icrement step
@@ -399,9 +403,9 @@ static boolean is_it_dwell=false;
         }
         DBG dbgLog(LOG_DEBUG,"[PRG] Calculating new NORMAL step!\n");
         is_it_dwell=true;   // next step will be dwell
-        step_start=time(NULL);
+        step_start=mono_s();
         next_step_end=step_start+Program_run[Program_run_step].togo*60;
-        DBG dbgLog(LOG_DEBUG,"[PRG] Next step:%d Start step:%d Togo:%d Run_step:%d/%d Set_temp:%.3f\n",next_step_end,step_start,Program_run[Program_run_step].togo,Program_run_step,Program_run_size,set_temp);
+        DBG dbgLog(LOG_DEBUG,"[PRG] Next step:%lld Start step:%lld Togo:%d Run_step:%d/%d Set_temp:%.3f\n",next_step_end,step_start,Program_run[Program_run_step].togo,Program_run_step,Program_run_size,set_temp);
         
         if(Program_run_step>0){ // is this a next step?
           temp_incr=ramp_rate_per_s(Program_run[Program_run_step-1].temp,Program_run[Program_run_step].temp,Program_run[Program_run_step].togo);
@@ -416,17 +420,19 @@ static boolean is_it_dwell=false;
         DBG dbgLog(LOG_DEBUG,"[DBG] Calculating new DWELL step!");
         is_it_dwell=false;      // next step will be normal
         temp_incr=0;
-        step_start=time(NULL);
+        step_start=mono_s();
         next_step_end=step_start+Program_run[Program_run_step].dwell*60;
         set_temp=Program_run[Program_run_step].temp;
-        DBG dbgLog(LOG_DEBUG,"[PRG] Next step:%d Start step:%d Togo:%d Run_step:%d/%d Set_temp:%f\n",next_step_end,step_start,Program_run[Program_run_step].dwell,Program_run_step,Program_run_size,set_temp);
+        DBG dbgLog(LOG_DEBUG,"[PRG] Next step:%lld Start step:%lld Togo:%d Run_step:%d/%d Set_temp:%f\n",next_step_end,step_start,Program_run[Program_run_step].dwell,Program_run_step,Program_run_size,set_temp);
         Program_recalculate_ETA(true);  // recalculate ETA for dwell
       }
     }
     DBG dbgLog(LOG_INFO,"[PRG] Curr temp: %.0f, Set_temp: %.0f, Incr: %.2f Pid_out:%.2f Step: %d\n", kiln_temp, set_temp, temp_incr, pid_out*PID_WINDOW_DIVIDER, Program_run_step);
   }
 
-  if(Program_run_state!=PR_PAUSED && Program_run_state!=PR_THRESHOLD) set_temp+=temp_incr;  // increase desire temperature...
+  // increase desired temperature - but never past this step's target (a late step end holds it there)
+  if(Program_run_state!=PR_PAUSED && Program_run_state!=PR_THRESHOLD && Program_run_step>=0 && Program_run_step<Program_run_size)
+    set_temp=ramp_setpoint(set_temp,temp_incr,Program_run[Program_run_step].temp);
 }
 
 

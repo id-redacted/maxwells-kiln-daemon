@@ -149,6 +149,19 @@ uint8_t CurrentCheck::update(double irms_a, bool heater_cmd_on, uint32_t ms_sinc
 }
 
 
+double ramp_setpoint(double set_c, double incr_c, double target_c){
+  if(incr_c>0){
+    double n=set_c+incr_c;
+    return n>target_c ? target_c : n;
+  }
+  if(incr_c<0){
+    double n=set_c+incr_c;
+    return n<target_c ? target_c : n;
+  }
+  return set_c;
+}
+
+
 TcReading decode_max31856(const uint8_t r[16], uint8_t expect_cr0, uint8_t expect_cr1){
   TcReading t={TC_OK, r[15], 0, 0};
   if((uint8_t)(r[0] & ~MAX31856_CR0_FAULTCLR)!=expect_cr0 || r[1]!=expect_cr1){
