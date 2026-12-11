@@ -10,6 +10,7 @@
 #include "../../src/kiln/kiln_types.h"
 #include "../../src/kiln/kiln_safety.h"
 #include "../../src/kiln/kiln_config.h"
+#include "../../src/kiln/kiln_control.h"
 
 void setUp(){}
 void tearDown(){}
@@ -682,6 +683,56 @@ void test_boot_unacknowledged_alarm_survives_power_cycle(){
   TEST_ASSERT_EQUAL_UINT8(PR_ERR_MAX31A_INT_ERR, boot_alarm_reason(true, PR_ERR_MAX31A_INT_ERR, true));
 }
 
+/*
+** Control commands (web/LCD -> queue -> Program_Loop): which command may run in which state
+*/
+static const PROGRAM_RUN_STATE ALL_STATES[]={PR_NONE,PR_READY,PR_RUNNING,PR_PAUSED,PR_THRESHOLD,PR_ABORTED,PR_ENDED};
+
+void test_cmd_start_follows_start_allowed(){
+  for(auto st: ALL_STATES) for(int al=0; al<2; al++)
+    TEST_ASSERT_EQUAL(start_allowed(st,al), command_allowed(CMD_START,st,al));
+}
+
+void test_cmd_stops_only_when_active(){
+  for(auto st: ALL_STATES){
+    TEST_ASSERT_EQUAL(program_is_active(st), command_allowed(CMD_END,st,false));
+    TEST_ASSERT_EQUAL(program_is_active(st), command_allowed(CMD_ABORT,st,false));
+    TEST_ASSERT_EQUAL(program_is_active(st), command_allowed(CMD_ABORT,st,true));   // a latched alarm never blocks a stop
+  }
+}
+
+void test_cmd_pause_resume(){
+  for(auto st: ALL_STATES){
+    TEST_ASSERT_EQUAL(st==PR_RUNNING, command_allowed(CMD_PAUSE,st,false));
+    TEST_ASSERT_EQUAL(st==PR_PAUSED,  command_allowed(CMD_RESUME,st,false));
+  }
+  TEST_ASSERT_FALSE(command_allowed(CMD_RESUME,PR_PAUSED,true));   // resuming = re-heating: not with a latched alarm
+}
+
+void test_cmd_load_and_quick_only_when_not_active(){
+  for(auto st: ALL_STATES){
+    TEST_ASSERT_EQUAL(load_allowed(st), command_allowed(CMD_LOAD,st,false));
+    TEST_ASSERT_EQUAL(load_allowed(st), command_allowed(CMD_QUICK,st,false));
+  }
+}
+
+void test_cmd_ack_and_retune(){
+  TEST_ASSERT_TRUE(command_allowed(CMD_ACK_ALARM,PR_ABORTED,true));
+  TEST_ASSERT_FALSE(command_allowed(CMD_ACK_ALARM,PR_ABORTED,false));
+  for(auto st: ALL_STATES) TEST_ASSERT_EQUAL(program_is_active(st), command_allowed(CMD_RETUNE,st,false));
+  TEST_ASSERT_FALSE(command_allowed(CMD_NONE,PR_READY,false));
+  TEST_ASSERT_FALSE(command_allowed((CONTROL_CMD)200,PR_RUNNING,false));
+}
+
+void test_cmd_stop_classification(){
+  // END and ABORT also open the contactors immediately in the requesting task (works even if the loop is hung)
+  TEST_ASSERT_TRUE(command_opens_outputs(CMD_END));
+  TEST_ASSERT_TRUE(command_opens_outputs(CMD_ABORT));
+  TEST_ASSERT_FALSE(command_opens_outputs(CMD_PAUSE));   // PAUSED still holds temperature
+  TEST_ASSERT_FALSE(command_opens_outputs(CMD_START));
+  TEST_ASSERT_FALSE(command_opens_outputs(CMD_LOAD));
+}
+
 void test_tc_type_codes(){
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('K'));
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('k'));
@@ -958,6 +1009,12 @@ int main(int, char **){
   RUN_TEST(test_boot_power_loss_mid_firing_latches_alarm);
   RUN_TEST(test_boot_abnormal_reset_latches_alarm);
   RUN_TEST(test_boot_unacknowledged_alarm_survives_power_cycle);
+  RUN_TEST(test_cmd_start_follows_start_allowed);
+  RUN_TEST(test_cmd_stops_only_when_active);
+  RUN_TEST(test_cmd_pause_resume);
+  RUN_TEST(test_cmd_load_and_quick_only_when_not_active);
+  RUN_TEST(test_cmd_ack_and_retune);
+  RUN_TEST(test_cmd_stop_classification);
   RUN_TEST(test_tc_type_codes);
   RUN_TEST(test_tc_cr0_expected);
   RUN_TEST(test_tc_decode_temperatures);

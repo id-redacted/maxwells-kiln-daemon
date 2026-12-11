@@ -213,6 +213,7 @@ boolean Initialize_program_to_run(){
 // Copy selected/loaded program to RUN program memory
 //
 boolean Load_program_to_run(){
+  Control_task_check("Load_program_to_run");
   
   if(!Initialize_program_to_run()) return false;
   Program_run=(PROGRAM *)MALLOC(sizeof(PROGRAM)*Program_size);
@@ -283,6 +284,7 @@ char file[32];
 // Cleanly end program
 //
 void END_Program(){
+  Control_task_check("END_Program");
 
   DBG dbgLog(LOG_INFO,"[PRG] Ending program cleanly\n");
   // Size the external watchdog timeout from this (must be well above it): longest gap between heartbeat updates
@@ -302,6 +304,7 @@ void END_Program(){
 // Abort program if something goes wrong - this has no real meaning now - perhaps later...
 //
 void ABORT_Program(uint8_t error){
+  Control_task_check("ABORT_Program");
 
   // PR_THRESHOLD is an active state too (PID keeps driving the heater) - aborts must work there as well
   if(program_is_active(Program_run_state)){
@@ -320,6 +323,7 @@ void ABORT_Program(uint8_t error){
 // Pause program. We are keeping current temperature and wait until it's resumed
 //
 void PAUSE_Program(){
+  Control_task_check("PAUSE_Program");
   if(Program_run_state==PR_RUNNING) Program_run_state=PR_PAUSED;
 }
 
@@ -327,6 +331,7 @@ void PAUSE_Program(){
 // Resume pasued program.
 //
 void RESUME_Program(){
+  Control_task_check("RESUME_Program");
   if(Program_run_state==PR_PAUSED) Program_run_state=PR_RUNNING;
 }
 
@@ -437,9 +442,84 @@ static boolean is_it_dwell=false;
 }
 
 
+/*
+** Command queue. Web and LCD/encoder call Control_Request(); Program_Loop runs Control_Process() at the start of each
+** iteration. Only the control task changes program state, the PID and the outputs (rules: command_allowed()).
+*/
+
+// Log if a state-changing function runs outside the control task (it would race Program_Loop)
+void Control_task_check(const char *fn){
+  if(Control_Task && xTaskGetCurrentTaskHandle()!=Control_Task)
+    DBG dbgLog(LOG_ERR,"[PRG] !!! %s called outside the control task - use Control_Request()\n",fn);
+}
+
+// One-step program built from the LCD quick-program screen
+boolean Quick_program_to_run(uint16_t temp, uint16_t togo, uint16_t dwell){
+const char *desc="Manually created quick program.", *name="QuickProgram";
+
+  if(temp>Prefs[PRF_MAX_TEMP].value.uint16) temp=Prefs[PRF_MAX_TEMP].value.uint16;
+  if(!Initialize_program_to_run()) return false;
+  Program_run_desc=(char *)MALLOC(strlen(desc)+1);
+  strcpy(Program_run_desc,desc);
+  Program_run_name=(char *)MALLOC(strlen(name)+1);
+  strcpy(Program_run_name,name);
+  Update_program_step(0, temp, togo, dwell);
+  Program_run_state=PR_READY;
+  return true;
+}
+
+void Control_Execute(const ControlRequest &r){
+  if(!command_allowed(r.cmd,Program_run_state,Alarm.latched)){
+    DBG dbgLog(LOG_INFO,"[PRG] Command %d refused in state %d (alarm latched:%d)\n",(int)r.cmd,(int)Program_run_state,(int)Alarm.latched);
+    return;
+  }
+  switch(r.cmd){
+    case CMD_START:     START_Program(); break;
+    case CMD_RESUME:    RESUME_Program(); break;
+    case CMD_PAUSE:     PAUSE_Program(); break;
+    case CMD_END:       END_Program(); break;
+    case CMD_ABORT:     ABORT_Program(r.arg ? r.arg : PR_ERR_USER_ABORT); break;
+    case CMD_ACK_ALARM: ACK_Alarm(); break;
+    case CMD_LOAD:      Load_program_to_run(); break;
+    case CMD_QUICK:     Quick_program_to_run(r.temp, r.togo, r.dwell); break;
+    case CMD_RETUNE:    KilnPID.SetTunings(Prefs[PRF_PID_KP].value.vfloat,Prefs[PRF_PID_KI].value.vfloat,Prefs[PRF_PID_KD].value.vfloat); break;
+    default: break;
+  }
+}
+
+// Called from any task. END/ABORT also open both contactors right away (works even if the control loop is hung).
+// Returns false if the command couldn't be queued (END/ABORT are then still carried out via the pending flags).
+boolean Control_Request(CONTROL_CMD cmd, uint8_t arg, uint16_t temp, uint16_t togo, uint16_t dwell){
+ControlRequest r={cmd,arg,temp,togo,dwell};
+
+  if(command_opens_outputs(cmd) && program_is_active(Program_run_state)) Force_Outputs_Off();
+  if(Control_Task && xTaskGetCurrentTaskHandle()==Control_Task){   // already in the control loop - just do it
+    Control_Execute(r);
+    return true;
+  }
+  bool ok = Control_Queue && (command_opens_outputs(cmd) ? xQueueSendToFront(Control_Queue,&r,0) : xQueueSend(Control_Queue,&r,0))==pdTRUE;
+  if(!ok){
+    if(cmd==CMD_ABORT) Pending_abort_err = arg ? arg : PR_ERR_USER_ABORT;
+    else if(cmd==CMD_END) Pending_end=true;
+    DBG dbgLog(LOG_ERR,"[PRG] !!! Control queue full - command %d %s\n",(int)cmd,command_opens_outputs(cmd)?"kept as pending stop":"dropped");
+  }
+  return ok;
+}
+
+void Control_Process(){
+ControlRequest r;
+
+  if(Pending_abort_err){ uint8_t e=Pending_abort_err; Pending_abort_err=0; if(program_is_active(Program_run_state)) ABORT_Program(e); }
+  if(Pending_end){ Pending_end=false; if(program_is_active(Program_run_state)) END_Program(); }
+  if(!Control_Queue) return;
+  while(xQueueReceive(Control_Queue,&r,0)==pdTRUE) Control_Execute(r);
+}
+
+
 // Start running the in memory program
 //
 void START_Program(){
+  Control_task_check("START_Program");
 
   // Needs a loaded program, not already active (pause/resume is separate) and no latched alarm (acknowledge first)
   if(!start_allowed(Program_run_state, Alarm.latched)){
@@ -533,6 +613,7 @@ uint32_t now;
  for(;;){
 
     esp_task_wdt_reset();   // feed watchdog - if this loop hangs, ESP32 resets and heater outputs go OFF
+    Control_Process();      // web/LCD commands - executed here, in the only task that changes program state
     now = millis();
 #ifdef BENCH_TEST_HANG_AFTER_S
     { static uint32_t active_since=0;   // bench test: simulate a hung control loop (see PIDKiln.h)
@@ -642,6 +723,8 @@ void Program_Setup(){
 //  Load_program("test_up_down.txt");
 //  Load_program_to_run();
 
+  Control_Queue=xQueueCreate(CONTROL_QUEUE_LEN, sizeof(ControlRequest));
+
   // Control loop runs alone-ish on core 1 (WiFi/network stack is on core 0), above UI/network task priorities.
   xTaskCreatePinnedToCore(
               Program_Loop,          /* Task function. */
@@ -649,7 +732,7 @@ void Program_Setup(){
               8192,                  /* Stack size in bytes. */
               NULL,                  /* Parameter passed as input of the task */
               CONTROL_TASK_PRIORITY, /* Priority of the task. */
-              NULL,                  /* Task handle. */
+              &Control_Task,         /* Task handle - Control_Request/Control_task_check compare against it */
               CONTROL_TASK_CORE);    /* Core */
                     
 }

@@ -152,9 +152,7 @@ char key[40], val[128];
 void Prefs_updated_hook(){
 
   // We have running program - update PID parameters
-  if(program_is_active(Program_run_state)){
-    KilnPID.SetTunings(Prefs[PRF_PID_KP].value.vfloat,Prefs[PRF_PID_KI].value.vfloat,Prefs[PRF_PID_KD].value.vfloat); // set actual PID parameters
-  }
+  if(program_is_active(Program_run_state)) Control_Request(CMD_RETUNE);   // the control task owns the PID
 }
 
 /* 
