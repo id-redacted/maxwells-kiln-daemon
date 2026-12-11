@@ -30,7 +30,7 @@ void pressed_menu(){
     case M_PREFERENCES: LCD_Display_prefs(); break;
     case M_CONNECT_WIFI: LCD_Reconect_WiFi(); break;
     case M_ABOUT: LCD_Display_about(); break;
-    case M_RESTART: Restart_ESP(); break;
+    case M_RESTART: if(!program_is_active(Program_run_state)) Restart_ESP(); break;   // not mid-firing (no alarm would be raised)
     default: break;
   }
 }

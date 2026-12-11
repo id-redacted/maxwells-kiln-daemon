@@ -534,8 +534,18 @@ char prname[MAX_FILENAME];
     return;
   }
 
+  if(!load_allowed(Program_run_state)){
+    DBG dbgLog(LOG_ERR,"[HTTP] Refusing to load a program while one is active\n");
+    request->redirect("/index.html");
+    return;
+  }
   const AsyncWebParameter* p = request->getParam("prog_name");
-  strcpy(prname,p->value().c_str());
+  if(p->value().length()>MAX_PROGNAME || !valid_filename((char *)p->value().c_str())){   // was an unbounded strcpy
+    DBG dbgLog(LOG_ERR,"[HTTP] Failed to load program - bad name\n");
+    request->redirect("/programs");
+    return;
+  }
+  strlcpy(prname,p->value().c_str(),sizeof(prname));
   if(!Load_program(prname)){
     request->redirect("/index.html");
     Load_program_to_run();

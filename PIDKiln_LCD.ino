@@ -607,7 +607,7 @@ char msg[125],rest[125];  // this should be 5 lines with 125 chars..  it should 
       LCD_Display_program_full();
       return;
     }else if(prog_menu==P_LOAD){
-      Load_program_to_run();
+      Load_program_to_run();   // refused (and logged) while a program is active
       LCD_display_main_view();
       return;
     }
@@ -719,7 +719,10 @@ char msg[100];
     }else if(what==11){  // load program end exit
       DBG dbgLog(LOG_INFO,"[LCD] Replacing current program in memory - start");
       // We need to define program here
-      Initialize_program_to_run();  // clear current program
+      if(!Initialize_program_to_run()){  // clear current program - refused while one is active
+        LCD_display_main_view();
+        return;
+      }
       sprintf(msg,"Manually created quick program.");
       DBG dbgLog(LOG_DEBUG,"[LCD] Replacing current program in memory:%d \n",strlen(msg));
       Program_run_desc=(char *)MALLOC((strlen(msg)+1)*sizeof(char));

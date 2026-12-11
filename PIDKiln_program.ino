@@ -186,8 +186,12 @@ void Update_program_step(uint8_t sstep, uint16_t stemp, uint16_t stime, uint16_t
 
 // Initizalize program - clear memory
 //
-void Initialize_program_to_run(){
-  if(!Program_run_size) return;
+boolean Initialize_program_to_run(){
+  if(!load_allowed(Program_run_state)){   // never free/replace the program while it's firing
+    DBG dbgLog(LOG_ERR,"[PRG] Refusing to replace the program while one is active (state %d)\n",(int)Program_run_state);
+    return false;
+  }
+  if(!Program_run_size) return true;
   if(Program_run!=NULL){
     free(Program_run);
     Program_run=NULL;
@@ -202,14 +206,15 @@ void Initialize_program_to_run(){
   }
   Program_run_size=0;
   DBG dbgLog(LOG_INFO,"[PRG] Initialized new in-memory program\n");
+  return true;
 }
 
 
 // Copy selected/loaded program to RUN program memory
 //
-void Load_program_to_run(){
+boolean Load_program_to_run(){
   
-  Initialize_program_to_run();
+  if(!Initialize_program_to_run()) return false;
   Program_run=(PROGRAM *)MALLOC(sizeof(PROGRAM)*Program_size);
   for(uint8_t a=0;a<Program_size;a++) Program_run[a]=Program[a];
   
@@ -219,6 +224,7 @@ void Load_program_to_run(){
   strcpy(Program_run_name,Program_name.c_str());
   Program_run_size=Program_size;
   Program_run_state=PR_READY;
+  return true;
 }
 
 
@@ -283,8 +289,7 @@ void END_Program(){
   DBG dbgLog(LOG_INFO,"[PRG] Longest control loop gap during this program: %u ms\n",(unsigned)ControlHeartbeat.max_gap_ms);
   Program_run_state=PR_ENDED;
   KilnPID.SetMode(MANUAL);
-  Disable_SSR();
-  Disable_EMR();
+  Force_Outputs_Off();
   Program_run_end=time(NULL);
   Close_log_file();
   set_temp=0;
@@ -299,12 +304,14 @@ void ABORT_Program(uint8_t error){
 
   // PR_THRESHOLD is an active state too (PID keeps driving the heater) - aborts must work there as well
   if(program_is_active(Program_run_state)){
+    // Latch the alarm and open both contactors BEFORE any state change: END_Program passes through PR_ENDED and
+    // closes the log (slow SPIFFS), and a Start in that window must not be accepted.
+    START_Alarm(error);
+    Force_Outputs_Off();
     Program_error=error;
     DBG dbgLog(LOG_INFO,"[PRG] Aborting program with error: %d\n",Program_error);
     END_Program();
     Program_run_state=PR_ABORTED;
-    //Program_run_start=0;
-    START_Alarm(error);
   }
 }
 
@@ -434,7 +441,8 @@ void START_Program(){
   }
   
   DBG dbgLog(LOG_INFO,"[PRG] Starting new program!");
-  Program_run_state=PR_RUNNING;
+  // Initialise everything first and publish PR_RUNNING LAST - Program_Loop (other core) acts on the state at once.
+  // The safety contactor (EMR) is closed by Program_Loop, which owns the outputs while a program is active.
   Program_start_temp=kiln_temp;
   Energy_Usage=0;
 #ifdef ENERGY_MON_PIN
@@ -443,8 +451,6 @@ void START_Program(){
   Program_error=0;
   TempA_errors=TempB_errors=0;  // Reset temperature errors
   Reset_Runaway_Check();
-
-  Enable_EMR();
 
   KilnPID.SetTunings(Prefs[PRF_PID_KP].value.vfloat,Prefs[PRF_PID_KI].value.vfloat,Prefs[PRF_PID_KD].value.vfloat,Prefs[PRF_PID_POE].value.uint8); // set actual PID parameters
   Program_run_start=time(NULL);
@@ -461,6 +467,7 @@ void START_Program(){
     Init_log_file();
     Add_log_line();
   }
+  Program_run_state=PR_RUNNING;
 }
 
 
@@ -577,10 +584,13 @@ uint32_t now;
 
     // Do the PID stuff
     if(program_is_active(Program_run_state)){
+      Enable_EMR();   // run enable - idempotent; the external watchdog opens it independently if the heartbeat stops
       KilnPID.Compute();
 
       if (HeaterWindow.update(now, Prefs[PRF_PID_WINDOW].value.uint16, pid_out*PID_WINDOW_DIVIDER, RELAY_MIN_PULSE_MS)) Enable_SSR();
       else Disable_SSR();
+    }else{
+      Force_Outputs_Off();   // invariant: no active program => both contactors open, whatever raced in between
     }
 
     // Heartbeat for the external hardware watchdog - keep this the LAST thing in the iteration, so it only
