@@ -23,6 +23,16 @@ struct AlarmLatch {
   void acknowledge();
 };
 
+// Which alarm to latch at boot (0 = none). Inputs persisted in NVS: firing_flag (set at START, cleared at END/ABORT)
+// and stored_alarm (the latched reason, cleared on acknowledge). An unacknowledged alarm comes back with its
+// original reason; otherwise an abnormal reset, otherwise a firing that was cut short (power loss).
+inline uint8_t boot_alarm_reason(bool firing_flag, uint8_t stored_alarm, bool abnormal_reset){
+  if(stored_alarm) return stored_alarm;
+  if(abnormal_reset) return PR_ERR_ABNORMAL_RESET;
+  if(firing_flag) return PR_ERR_FIRING_INTERRUPTED;
+  return 0;
+}
+
 // May a program be started? Not while one is active (pause/resume is separate), not without a loaded program
 // (PR_NONE), and not while the alarm is latched.
 bool start_allowed(PROGRAM_RUN_STATE state, bool alarm_latched);

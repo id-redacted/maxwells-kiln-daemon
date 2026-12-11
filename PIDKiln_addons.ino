@@ -1,3 +1,4 @@
+#include <Preferences.h>   // NVS - persisted firing flag and alarm latch
 /*
 ** Function for relays (SSR, EMR) and temperature sensors
 **
@@ -388,10 +389,47 @@ void Power_Loop(void * parameter){
 
 // Latch the alarm (ALARM_PIN HIGH) until a human acknowledges it. Blocks starting a program while latched.
 //
+/*
+** Persistent state in NVS (survives power loss, unlike RAM/RTC memory):
+**   "firing" = 1 from START until END/ABORT - found set at boot means a firing was cut short (power loss)
+**   "alarm"  = latched alarm reason until acknowledged - an unacknowledged alarm comes back after a power cycle
+** Only a few writes per firing (NVS wear-levels); values are cached so unchanged values aren't rewritten.
+*/
+Preferences Persist;
+bool Persist_ok=false;
+int16_t Persist_firing_cache=-1, Persist_alarm_cache=-1;
+
+void Persist_begin(){
+  Persist_ok=Persist.begin("pidkiln", false);
+  if(!Persist_ok) DBG dbgLog(LOG_ERR,"[ADDONS] !!! NVS not available - a power loss mid-firing will NOT be detected\n");
+}
+bool Persist_get_firing(){
+  if(!Persist_ok) return false;
+  Persist_firing_cache=Persist.getUChar("firing",0) ? 1 : 0;
+  return Persist_firing_cache;
+}
+uint8_t Persist_get_alarm(){
+  if(!Persist_ok) return 0;
+  Persist_alarm_cache=Persist.getUChar("alarm",0);
+  return (uint8_t)Persist_alarm_cache;
+}
+void Persist_firing(bool on){
+  if(!Persist_ok || Persist_firing_cache==(int16_t)on) return;
+  if(Persist.putUChar("firing",on)) Persist_firing_cache=on;
+  else DBG dbgLog(LOG_ERR,"[ADDONS] !!! NVS write (firing=%d) failed\n",(int)on);
+}
+void Persist_alarm(uint8_t reason){
+  if(!Persist_ok || Persist_alarm_cache==(int16_t)reason) return;
+  if(Persist.putUChar("alarm",reason)) Persist_alarm_cache=reason;
+  else DBG dbgLog(LOG_ERR,"[ADDONS] !!! NVS write (alarm=%d) failed\n",(int)reason);
+}
+
+
 void START_Alarm(uint8_t reason){
   Alarm.trip(reason);
   digitalWrite(ALARM_PIN, HIGH);
   DBG dbgLog(LOG_ERR,"[ADDONS] !!! Alarm latched (error %d) - acknowledge on web page or LCD\n",(int)Alarm.reason);
+  Persist_alarm(Alarm.reason);   // survives a power cycle until acknowledged
 }
 
 // Human acknowledged the alarm (web "Acknowledge alarm" / LCD "Ack!")
@@ -401,6 +439,7 @@ void ACK_Alarm(){
   DBG dbgLog(LOG_INFO,"[ADDONS] Alarm (error %d) acknowledged\n",(int)Alarm.reason);
   Alarm.acknowledge();
   digitalWrite(ALARM_PIN, LOW);
+  Persist_alarm(0);
 }
 
 

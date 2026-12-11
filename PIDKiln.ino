@@ -129,12 +129,18 @@ void setup() {
   // Serial port for debugging purposes
   initSerial();
 
-  // Make watchdog/brownout resets visible - a running program is NOT resumed after a reset
+  // A running program is NEVER resumed after a reset or power loss. Latch the alarm if: an alarm was still latched
+  // (persisted - original reason), the reset was abnormal (watchdog/panic/brownout), or the persisted "firing" flag
+  // shows a firing was cut short (plain power loss is ESP_RST_POWERON - indistinguishable without the flag).
+  Persist_begin();
   esp_reset_reason_t rst=esp_reset_reason();
-  if(rst==ESP_RST_TASK_WDT || rst==ESP_RST_INT_WDT || rst==ESP_RST_WDT || rst==ESP_RST_PANIC || rst==ESP_RST_BROWNOUT){
-    DBG dbgLog(LOG_ERR,"[MAIN] !!! Abnormal reset (reason %d) - any running program was stopped, heater outputs are OFF\n",(int)rst);
-    START_Alarm(PR_ERR_ABNORMAL_RESET);   // a firing may have been cut short - a human has to look and acknowledge
-  }
+  bool abnormal=(rst==ESP_RST_TASK_WDT || rst==ESP_RST_INT_WDT || rst==ESP_RST_WDT || rst==ESP_RST_PANIC || rst==ESP_RST_BROWNOUT);
+  bool was_firing=Persist_get_firing();
+  uint8_t boot_alarm=boot_alarm_reason(was_firing, Persist_get_alarm(), abnormal);
+  if(abnormal) DBG dbgLog(LOG_ERR,"[MAIN] !!! Abnormal reset (reason %d) - any running program was stopped, heater outputs are OFF\n",(int)rst);
+  if(was_firing) DBG dbgLog(LOG_ERR,"[MAIN] !!! A firing was in progress when the controller last stopped (reset reason %d) - it is NOT resumed\n",(int)rst);
+  if(boot_alarm) START_Alarm(boot_alarm);   // a human has to look and acknowledge
+  Persist_firing(false);                    // the alarm (persisted until acknowledged) now carries it
 
   // Initialize SPIFFS
   if (!SPIFFS.begin(FORMAT_SPIFFS_IF_FAILED)) {
