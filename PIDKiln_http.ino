@@ -95,7 +95,7 @@ String Preferences_parser(const String& var){
  else if(var=="NTP_Server1") return html_escape(Prefs[PRF_NTPSERVER1].value.str);
  else if(var=="NTP_Server2") return html_escape(Prefs[PRF_NTPSERVER2].value.str);
  else if(var=="NTP_Server3") return html_escape(Prefs[PRF_NTPSERVER3].value.str);
- else if(var=="GMT_Offset_sec") return String(Prefs[PRF_GMT_OFFSET].value.int16);
+ else if(var=="GMT_Offset_sec") return String(Prefs[PRF_GMT_OFFSET].value.int32);
  else if(var=="Daylight_Offset_sec") return String(Prefs[PRF_DAYLIGHT_OFFSET].value.int16);
  else if(var=="Initial_Date") return html_escape(Prefs[PRF_INIT_DATE].value.str);
  else if(var=="Initial_Time") return html_escape(Prefs[PRF_INIT_TIME].value.str);

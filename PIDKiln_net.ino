@@ -25,42 +25,30 @@ struct tm timeinfo;
 void Setup_start_date(){
 struct timeval tv;
 struct tm mytm;
-uint8_t pos;
-char *tmp,msg[20];
+int y=2026,mo=1,d=1,h=0,mi=0,sec=0;
 
   if(time(NULL) > 1500000000) return;   // clock already set (boot or NTP) - never move it again, e.g. on a WiFi reconnect
 
-  strcpy(msg,Prefs[PRF_INIT_DATE].value.str);
-  tmp=strtok(msg,".-:");
-  DBG dbgLog(LOG_INFO,"[NET] Y:%s ",tmp);
-  mytm.tm_year = atoi(tmp)-1900;  // year after 1900
-  
-  tmp=strtok(NULL,".-:");
-  DBG dbgLog(LOG_INFO,"[NET] M:%s ",tmp);
-  mytm.tm_mon = atoi(tmp)-1;        //0-11 WHY???
-  
-  tmp=strtok(NULL,".-:");
-  DBG dbgLog(LOG_INFO,"[NET] D:%s ",tmp);
-  mytm.tm_mday = atoi(tmp);       //1-31 - depending on month
+  // parse_date/parse_time (src/kiln, tested): a malformed Initial_date used to crash every boot (strtok -> atoi(NULL))
+  if(!parse_date(Prefs[PRF_INIT_DATE].value.str,&y,&mo,&d)){
+    DBG dbgLog(LOG_ERR,"[NET] !!! Initial_date '%s' is not YYYY-MM-DD - using 2026-01-01\n",Prefs[PRF_INIT_DATE].value.str);
+    y=2026; mo=1; d=1;
+  }
+  if(!parse_time(Prefs[PRF_INIT_TIME].value.str,&h,&mi,&sec)){
+    DBG dbgLog(LOG_ERR,"[NET] !!! Initial_time '%s' is not HH:MM:SS - using 00:00:00\n",Prefs[PRF_INIT_TIME].value.str);
+    h=mi=sec=0;
+  }
+  memset(&mytm,0,sizeof(mytm));   // tm_isdst etc. were uninitialised
+  mytm.tm_year=y-1900;
+  mytm.tm_mon=mo-1;
+  mytm.tm_mday=d;
+  mytm.tm_hour=h;
+  mytm.tm_min=mi;
+  mytm.tm_sec=sec;
+  DBG dbgLog(LOG_INFO,"[NET] Initial clock %04d-%02d-%02d %02d:%02d:%02d\n",y,mo,d,h,mi,sec);
 
-  strcpy(msg,Prefs[PRF_INIT_TIME].value.str);
-  tmp=strtok(msg,".-:");
-  DBG dbgLog(LOG_INFO,"[NET] H:%s ",tmp);
-  mytm.tm_hour = atoi(tmp);       //0-23
-
-  tmp=strtok(NULL,".-:");
-  DBG dbgLog(LOG_INFO,"[NET] m:%s ",tmp);
-  mytm.tm_min = atoi(tmp);        //0-59
-
-  tmp=strtok(NULL,".-:");
-  DBG dbgLog(LOG_INFO,"[NET] s:%s\n",tmp);
-  mytm.tm_sec = atoi(tmp);        //0-59
-  
-  time_t t = mktime(&mytm);
-
-  tv.tv_sec = t;
+  tv.tv_sec = mktime(&mytm);
   tv.tv_usec = 0;
-
   settimeofday(&tv, NULL);
 }
 
@@ -141,7 +129,7 @@ struct tm timeinfo;
     if(Prefs[PRF_WIFI_MODE].value.uint8==1 || Prefs[PRF_WIFI_MODE].value.uint8==2){ // 1 - tries as client if failed, be AP; 2 - just try as client
       err=Start_WiFi_CLIENT();
       if(!err){
-        configTime(Prefs[PRF_GMT_OFFSET].value.int16, Prefs[PRF_DAYLIGHT_OFFSET].value.int16, Prefs[PRF_NTPSERVER1].value.str, Prefs[PRF_NTPSERVER2].value.str, Prefs[PRF_NTPSERVER3].value.str); // configure RTC clock with NTP server - or at least try
+        configTime(Prefs[PRF_GMT_OFFSET].value.int32, Prefs[PRF_DAYLIGHT_OFFSET].value.int16, Prefs[PRF_NTPSERVER1].value.str, Prefs[PRF_NTPSERVER2].value.str, Prefs[PRF_NTPSERVER3].value.str); // configure RTC clock with NTP server - or at least try
         SETUP_WebServer(); // Setup function for Webserver from PIDKiln_http.ino
         initSysLog();
         return 0;    // all is ok - connected

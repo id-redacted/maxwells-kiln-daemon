@@ -4,6 +4,7 @@
 // Plain C++ core (state/error enums, safety logic) - shared with the native unit tests in test/
 #include "src/kiln/kiln_types.h"
 #include "src/kiln/kiln_safety.h"
+#include "src/kiln/kiln_config.h"
 
 /* 
 ** Some definitions - usually you should not edit this, but you may want to

@@ -4,42 +4,78 @@
 */
 
 
-// Find and change item in preferences
+// Allowed range of a numeric preference. Safety-relevant ones are narrowed; the rest get their type's range.
+// Out-of-range or unparsable values are REJECTED (previous value kept, logged) - never wrapped or turned into 0.
+//
+void Pref_limits(uint16_t a, double *lo, double *hi){
+  switch(Prefs[a].type){
+    case UINT8:  *lo=0; *hi=255; break;
+    case UINT16: *lo=0; *hi=65535; break;
+    case INT16:  *lo=-32768; *hi=32767; break;
+    case INT32:  *lo=-2147483647.0; *hi=2147483647.0; break;
+    default:     *lo=-1e9; *hi=1e9;
+  }
+  switch(a){
+    case PRF_WIFI_MODE:          *lo=0; *hi=3; break;
+    case PRF_HTTP_JS_LOCAL:      *lo=0; *hi=1; break;
+    case PRF_GMT_OFFSET:         *lo=-43200; *hi=50400; break;
+    case PRF_DAYLIGHT_OFFSET:    *lo=-7200; *hi=7200; break;
+    case PRF_PID_WINDOW:         *lo=1000; *hi=65535; break;      // ms
+    case PRF_PID_KP: case PRF_PID_KI: case PRF_PID_KD: *lo=0; *hi=100000; break;
+    case PRF_PID_POE:            *lo=0; *hi=1; break;
+    case PRF_PID_TEMP_THRESHOLD: *lo=-1; *hi=500; break;           // -1 = off
+    case PRF_LOG_WINDOW:         *lo=0; *hi=3600; break;
+    case PRF_LOG_LIMIT:          *lo=0; *hi=1000; break;           // 0 = unlimited
+    case PRF_MIN_TEMP:           *lo=0; *hi=100; break;
+    case PRF_MAX_TEMP:           *lo=100; *hi=1350; break;         // C
+    case PRF_MAX_HOUSING_TEMP:   *lo=20; *hi=300; break;
+    case PRF_THERMAL_RUN:        *lo=0; *hi=240; break;            // minutes, 0 = off
+    case PRF_ERROR_GRACE_COUNT:  *lo=0; *hi=20; break;
+    case PRF_CT_ON_MIN:          *lo=0; *hi=100; break;            // A
+    default: break;
+  }
+}
+
+
+// Find and change item in preferences. False (value unchanged, logged) for an unknown name, a value that doesn't
+// parse, or a value out of range.
 //
 boolean Change_prefs_value(String item, String value){
   for(uint16_t a=0; a<PRF_end; a++){
-    if(item.equalsIgnoreCase(String(PrefsName[a]))){  // we have found an matching prefs value
-      if(Prefs[a].type==STRING){
-        if(Prefs[a].value.str){
-          free(Prefs[a].value.str);
-          Prefs[a].value.str=NULL;
-        }
-        Prefs[a].value.str=strdup(value.c_str());
-        DBG dbgLog(LOG_DEBUG,"[PREFS]  -> For %s saved STRING item value:%s type:%d\n",PrefsName[a],Prefs[a].value.str,(int)Prefs[a].type);
-        return true;
-      }else if(Prefs[a].type==UINT8){
-        Prefs[a].value.uint8=(uint8_t)value.toInt();
-        DBG dbgLog(LOG_DEBUG,"[PREFS]  -> For %s saved UINT8 item value:%d type:%d\n",PrefsName[a],Prefs[a].value.uint8,(int)Prefs[a].type);
-        return true;
-      }else if(Prefs[a].type==UINT16){
-        Prefs[a].value.uint16=(uint16_t)value.toInt();
-        DBG dbgLog(LOG_DEBUG,"[PREFS]  -> For %s saved UINT16 item value:%d type:%d\n",PrefsName[a],Prefs[a].value.uint16,(int)Prefs[a].type);
-        return true;
-      }else if(Prefs[a].type==INT16){
-        Prefs[a].value.int16=(uint16_t)value.toInt();
-        DBG dbgLog(LOG_DEBUG,"[PREFS]  -> For %s saved INT16 item value:%d type:%d\n",PrefsName[a],Prefs[a].value.int16,(int)Prefs[a].type);
-        return true;
-      }else if(Prefs[a].type==INT32){
-        Prefs[a].value.int32=(uint32_t)value.toInt();
-        DBG dbgLog(LOG_DEBUG,"[PREFS]  -> For %s saved INT32 item value:%d type:%d\n",PrefsName[a],Prefs[a].value.int32,(int)Prefs[a].type);
-        return true;
-      }else if(Prefs[a].type==VFLOAT){
-        Prefs[a].value.vfloat=(double)value.toDouble();
-        DBG dbgLog(LOG_DEBUG,"[PREFS]  -> For %s saved VFLOAT item value:%f type:%d\n",PrefsName[a],Prefs[a].value.vfloat,(int)Prefs[a].type);
-        return true;
+    if(!item.equalsIgnoreCase(String(PrefsName[a]))) continue;   // not this one
+    if(Prefs[a].type==STRING){
+      if(Prefs[a].value.str){
+        free(Prefs[a].value.str);
+        Prefs[a].value.str=NULL;
       }
+      Prefs[a].value.str=strdup(value.c_str());
+      DBG dbgLog(LOG_DEBUG,"[PREFS]  -> For %s saved STRING item value:%s type:%d\n",PrefsName[a],Prefs[a].value.str,(int)Prefs[a].type);
+      return true;
     }
+    double v, lo, hi;
+    long n;
+    if(Prefs[a].type==VFLOAT){
+      if(!parse_float_strict(value.c_str(),&v)) v=NAN;
+    }else{
+      v = parse_int_strict(value.c_str(),&n) ? (double)n : NAN;
+    }
+    Pref_limits(a,&lo,&hi);
+    if(!(v>=lo && v<=hi)){   // NaN fails too
+      DBG dbgLog(LOG_ERR,"[PREFS] !!! %s = '%s' rejected (must be a number %.0f..%.0f) - keeping previous value\n",PrefsName[a],value.c_str(),lo,hi);
+      return false;
+    }
+    switch(Prefs[a].type){
+      case UINT8:  Prefs[a].value.uint8=(uint8_t)v; break;
+      case UINT16: Prefs[a].value.uint16=(uint16_t)v; break;
+      case INT16:  Prefs[a].value.int16=(int16_t)v; break;
+      case INT32:  Prefs[a].value.int32=(int32_t)v; break;
+      case VFLOAT: Prefs[a].value.vfloat=v; break;
+      default: return false;
+    }
+    DBG dbgLog(LOG_DEBUG,"[PREFS]  -> %s = %s (type %d)\n",PrefsName[a],value.c_str(),(int)Prefs[a].type);
+    return true;
   }
+  DBG dbgLog(LOG_ERR,"[PREFS] !!! Unknown preference '%s' - ignored (typo?)\n",item.c_str());
   return false;
 }
 
@@ -50,7 +86,9 @@ void Save_prefs(){
 File prf;
 
   DBG dbgLog(LOG_INFO,"[PREFS] Writing prefs to file");
-  if(prf=SPIFFS.open(PREFS_FILE,"w")){
+  // Write a temp file and rename it, so a full SPIFFS or a reset mid-write can't leave a truncated pidkiln.conf
+  String tmpname=String(PREFS_FILE)+".new";
+  if(prf=SPIFFS.open(tmpname.c_str(),"w")){
     for(uint16_t a=1; a<PRF_end; a++){
       if(Prefs[a].type==STRING){
         prf.printf("%s = %s\n",PrefsName[a],Prefs[a].value.str);
@@ -67,7 +105,15 @@ File prf;
       }
     }
     prf.flush();
+    bool ok=prf.size()>0;
     prf.close();
+    if(ok){
+      SPIFFS.remove(PREFS_FILE);
+      if(!SPIFFS.rename(tmpname.c_str(),PREFS_FILE)) DBG dbgLog(LOG_ERR,"[PREFS] !!! Could not rename %s\n",tmpname.c_str());
+    }else{
+      SPIFFS.remove(tmpname.c_str());
+      DBG dbgLog(LOG_ERR,"[PREFS] !!! Writing prefs failed (SPIFFS full?) - %s left unchanged\n",PREFS_FILE);
+    }
   }
 }
 
@@ -76,31 +122,18 @@ File prf;
 //
 void Load_prefs(){
 File prf;
-String line,item,value;
-int pos=0;
+String line;
+char key[40], val[128];
 
   DBG dbgLog(LOG_INFO,"[PREFS] Loading prefs from file");
-  if(prf=SPIFFS.open(PREFS_FILE,"r"))
+  if(prf=SPIFFS.open(PREFS_FILE,"r")){
     while(prf.available()){
       line=prf.readStringUntil('\n');
-      line.trim();
-      if(!line.length()) continue;         // empty line - skip it
-      if(line.startsWith("#")) continue;   // skip every comment line
-      if(pos=line.indexOf("#")){
-        line=line.substring(0,pos);
-        line.trim(); // trim again after removing comment
-      }
-      // Now we have a clean line - parse it
-      if((pos=line.indexOf("="))>2){          // we need to have = sign - if not, ignore
-        item=line.substring(0,pos-1);
-        item.trim();
-        value=line.substring(pos+1);
-        value.trim();
-        //DBG Serial.printf("[PREFS] Preference (=@%d) item: '%s' = '%s'\n",pos,item.c_str(),value.c_str());
-        
-        if(item.length()>2 && value.length()>0) Change_prefs_value(item,value);
-      }
+      // "Key = value  # comment" - split_conf_line (src/kiln, tested). Blank values and comments are skipped.
+      if(split_conf_line(line.c_str(),key,sizeof(key),val,sizeof(val))) Change_prefs_value(String(key),String(val));
     }
+    prf.close();
+  }else DBG dbgLog(LOG_ERR,"[PREFS] !!! Could not open %s - using built-in defaults\n",PREFS_FILE);
 
     // For debuging only
     DBG dbgLog(LOG_DEBUG,"[PREFS] -=-=-= PREFS DISPLAY =-=-=-");
@@ -109,7 +142,7 @@ int pos=0;
       if(Prefs[a].type==UINT8) DBG dbgLog(LOG_DEBUG,"[PREFS] %d) '%s' = '%d'\t%d\n",a,PrefsName[a],Prefs[a].value.uint8,(int)Prefs[a].type);
       if(Prefs[a].type==UINT16) DBG dbgLog(LOG_DEBUG,"[PREFS] %d) '%s' = '%d'\t%d\n",a,PrefsName[a],Prefs[a].value.uint16,(int)Prefs[a].type);
       if(Prefs[a].type==INT16) DBG dbgLog(LOG_DEBUG,"[PREFS] %d) '%s' = '%d'\t%d\n",a,PrefsName[a],Prefs[a].value.int16,(int)Prefs[a].type);
-      if(Prefs[a].type==INT32) DBG dbgLog(LOG_DEBUG,"[PREFS] %d) '%s' = '%d'\t%d\n",a,PrefsName[a],Prefs[a].value.int16,(int)Prefs[a].type);
+      if(Prefs[a].type==INT32) DBG dbgLog(LOG_DEBUG,"[PREFS] %d) '%s' = '%d'\t%d\n",a,PrefsName[a],(int)Prefs[a].value.int32,(int)Prefs[a].type);
     }
 }
 

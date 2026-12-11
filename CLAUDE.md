@@ -130,8 +130,11 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
 - **Heater output = `RelayWindow`.** The ON time is latched once per window and clamped to `RELAY_MIN_PULSE_MS` (1000 ms, in PIDKiln.h).
   That gives at most one contactor close per window, and no ON or OFF period shorter than 1 s. PID changes take effect at the next window (up to 30 s later).
   Abort and End still switch the outputs off immediately. Set `RELAY_MIN_PULSE_MS` to 0 only for a direct SSR.
-- **Web prefs are saved with no range check:** `toInt()` is cast straight to uint8/uint16, so 70000 wraps to 4464. The HTML min/max is the only guard.
-  `Thermal_Runaway` is not on the web form at all; it can only be set in `pidkiln.conf`.
+- **Prefs are parsed strictly** (`src/kiln/kiln_config`, tested), from both `pidkiln.conf` and the web form. `Change_prefs_value` rejects a value that is
+  not a number or is outside `Pref_limits()`, keeps the previous value and logs it. Unknown keys are logged.
+  A `#` only starts a comment at the line start or after whitespace. `Save_prefs` writes `pidkiln.conf.new` and then renames it.
+  `Save_prefs` still drops the guidance comments from `pidkiln.conf`. `Thermal_Runaway` is not on the web form; it can only be set in `pidkiln.conf`.
+- `LOG_Files_Limit = 0` means unlimited. A bad `Initial_date`/`Initial_time` falls back to 2026-01-01 00:00:00 and logs it.
 - `MIN_Temperature` = 10 aborts a firing that starts below 10 °C (an unheated space in winter).
   The `pidkiln.conf` NTP servers and GMT offsets are upstream's (Poland).
 
