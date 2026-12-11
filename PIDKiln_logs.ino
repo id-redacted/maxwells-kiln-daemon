@@ -217,13 +217,16 @@ void dbgLog(uint16_t pri, const char *fmt, ...) {
   message = new char[initialLen + 1];
 
   va_start(args, fmt);
+  va_list args2;
+  va_copy(args2, args);   // a va_list can't be reused after vsnprintf consumed it
   len = vsnprintf(message, initialLen + 1, fmt, args);
   if (len > initialLen) {
     delete[] message;
     message = new char[len + 1];
 
-    vsnprintf(message, len + 1, fmt, args);
+    vsnprintf(message, len + 1, fmt, args2);
   }
+  va_end(args2);
   va_end(args);
     
   if(Prefs[PRF_DBG_SERIAL].value.uint8) Serial.print(message);

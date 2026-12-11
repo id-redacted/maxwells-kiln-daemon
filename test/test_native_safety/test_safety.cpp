@@ -638,6 +638,27 @@ void test_parse_date_time(){
   TEST_ASSERT_FALSE(parse_time("", &a,&b,&c));
 }
 
+void test_temp_stale_after_grace_plus_margin(){
+  // Reads happen every 1 s; within the grace count the old kiln_temp is kept on purpose. Beyond grace + 3 s
+  // without a good reading (dead timer, stuck read path) the firing must stop - the heartbeat can't see this.
+  TEST_ASSERT_FALSE(temp_stale(10000, 10000, 0));
+  TEST_ASSERT_FALSE(temp_stale(13000, 10000, 0));
+  TEST_ASSERT_TRUE(temp_stale(13001, 10000, 0));
+  TEST_ASSERT_FALSE(temp_stale(18000, 10000, 5));
+  TEST_ASSERT_TRUE(temp_stale(18001, 10000, 5));
+  TEST_ASSERT_FALSE(temp_stale(1000, 0xFFFFFC18u, 0));   // millis() wrap: last ok 1 s before the wrap, 2 s ago
+  TEST_ASSERT_TRUE(temp_stale(2001, 0xFFFFFC18u, 0));    // 3.001 s ago
+}
+
+void test_ct_window_validity(){
+  // A measurement window preempted by the control task has a sampling hole: its RMS is wrong, so it's no evidence
+  TEST_ASSERT_TRUE(ct_window_ok(800, 200));
+  TEST_ASSERT_TRUE(ct_window_ok(100, 1000));
+  TEST_ASSERT_FALSE(ct_window_ok(800, 1001));   // > 1 ms gap (6% of a 60 Hz cycle)
+  TEST_ASSERT_FALSE(ct_window_ok(99, 100));     // too few samples
+  TEST_ASSERT_FALSE(ct_window_ok(0, 0));
+}
+
 void test_tc_type_codes(){
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('K'));
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('k'));
@@ -908,6 +929,8 @@ int main(int, char **){
   RUN_TEST(test_parse_int_strict);
   RUN_TEST(test_parse_float_strict);
   RUN_TEST(test_parse_date_time);
+  RUN_TEST(test_temp_stale_after_grace_plus_margin);
+  RUN_TEST(test_ct_window_validity);
   RUN_TEST(test_tc_type_codes);
   RUN_TEST(test_tc_cr0_expected);
   RUN_TEST(test_tc_decode_temperatures);

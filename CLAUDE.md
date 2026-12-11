@@ -117,6 +117,11 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
   unless `MAX31855_Error_Grace_Count` > 0. Within the grace count the stale `kiln_temp` is kept.
 - **Step timing is monotonic:** `Program_calculate_steps` uses `mono_s()` (`esp_timer`) with `step_ended()`, not `time()`. The wall clock is only for display, ETA and logs.
   A ramp's set point is clamped at the step target (`ramp_setpoint`). `Setup_start_date()` only sets the clock once, at boot, and a WiFi reconnect leaves it alone.
+- **Temperature freshness:** `Program_Loop` checks `temp_stale()` on every iteration. With no good kiln reading for grace + 3 s during a firing,
+  it aborts with error 16. This catches a stopped 1 Hz timer or read path, which the heartbeat and task watchdog can't see.
+  `kiln_temp`/`case_temp` start from the first real reading. A MAX31856 that lost its configuration is re-initialised while idle (at most every 10 s).
+- **CT windows with a sampling hole** (more than 1 ms, or fewer than 100 samples; usually preemption) are discarded as "no evidence" (`ct_window_ok`).
+- **Setup order:** the thermocouple CS pins are driven HIGH in `Setup_Outputs_Safe`, and `Setup_Addons` runs before `Program_Setup` starts the control task.
 - `kiln_temp` is low-pass filtered (0.9/0.1 at 1 Hz, about 10 s time constant), which lags the real temperature.
 - A failed SPIFFS mount returns early from `setup()`. Outputs stay LOW, but the device appears dead with no error shown.
 - `disableCore0WDT()/disableCore1WDT()` after the TWDT reconfigure are redundant, and they may log "failed to remove IDLE task".
@@ -157,7 +162,7 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
 - **Not detected:** a plain power loss mid-firing (`ESP_RST_POWERON`). That needs a persisted "program running" flag (NVS or RTC memory), which is a follow-up.
 - Error numbers (`PROGRAM_ERROR_STATE`): 0 file load, 1 line too long, 2 bad char, 3 too hot, 4 too cold, 5 housing too hot,
   6 TC-A not connected, 7 TC-A error, 8 TC-A probe, 9 TC-B not connected, 10 TC-B error, 11 TC-B probe, 12 user abort,
-  13 thermal runaway, 14 abnormal reset, 15 current while OFF. These are not the program-file error codes, which are listed above.
+  13 thermal runaway, 14 abnormal reset, 15 current while OFF, 16 temperature stale. These are not the program-file error codes, which are listed above.
 
 ## CT current checks
 - **Reading the CT:** GPIO33 (ADC1). `Power_Loop` is the only reader. Every 500 ms it samples `analogReadMilliVolts` for 2 whole mains cycles

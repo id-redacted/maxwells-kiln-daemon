@@ -456,6 +456,7 @@ void START_Program(){
 #endif
   Program_error=0;
   TempA_errors=TempB_errors=0;  // Reset temperature errors
+  TempA_last_ok_ms=millis();     // freshness window starts now
   Reset_Runaway_Check();
 
   KilnPID.SetTunings(Prefs[PRF_PID_KP].value.vfloat,Prefs[PRF_PID_KI].value.vfloat,Prefs[PRF_PID_KD].value.vfloat,Prefs[PRF_PID_POE].value.uint8); // set actual PID parameters
@@ -586,6 +587,12 @@ uint32_t now;
           DBG dbgLog(LOG_INFO,"[PRG] Pid_out RAW:%.2f Pid_out:%.2f Now-window:%d WindowSize:%d Prg_state:%d\n",pid_out,pid_out*PID_WINDOW_DIVIDER,(now - HeaterWindow.start_ms), Prefs[PRF_PID_WINDOW].value.uint16, (byte)Program_run_state);
         }
        }
+    }
+
+    // Temperature freshness - checked every iteration, so it also catches a 1 Hz timer/semaphore that stopped
+    if(program_is_active(Program_run_state) && temp_stale(millis(),TempA_last_ok_ms,Prefs[PRF_ERROR_GRACE_COUNT].value.uint8)){
+      DBG dbgLog(LOG_ERR,"[PRG] !!! No good kiln temperature reading for %u ms - aborting\n",(unsigned)(millis()-TempA_last_ok_ms));
+      ABORT_Program(PR_ERR_TEMP_STALE);
     }
 
     // Do the PID stuff

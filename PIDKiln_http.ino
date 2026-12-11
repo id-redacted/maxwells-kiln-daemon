@@ -14,7 +14,6 @@ static_assert(TEMPLATE_PLACEHOLDER == '~', "ESPAsyncWebServer must be built with
 
 // Other variables
 //
-String template_str;  // Stores template pareser output
 char *Errors;         // pointer to string if there are some errors during POST
 
 //flag to use from web update to reboot the ESP
@@ -246,7 +245,7 @@ String Debug_ESP32(const String& var){
 //
 void Generate_INDEX(){
 String tmp;
-template_str=String();
+String template_str;   // local: this used to be a global shared by the control, input and web tasks
 
   File index,tmpf,file;
 
@@ -302,7 +301,7 @@ template_str=String();
 //
 void Generate_LOGS_INDEX(){
 String tmp;
-template_str=String();
+String template_str;   // local: this used to be a global shared by the control, input and web tasks
 
   File index,tmpf,file;
 
@@ -400,7 +399,7 @@ char *str;
 String About_parser(const String& var) {
 String tmp;
 
-  template_str=String();
+  String template_str;   // local: this used to be a global shared by the control, input and web tasks
   DBG dbgLog(LOG_DEBUG,var.c_str());
   if (var == "VERSION"){
     template_str+=PVer;
@@ -408,7 +407,7 @@ String tmp;
     template_str+=PDate;
   }
   
-  DBG dbgLog(LOG_DEBUG,template_str.c_str());
+  DBG dbgLog(LOG_DEBUG,"%s",template_str.c_str());
   return template_str;
 }
 

@@ -33,14 +33,18 @@ const int MAX_Prog_File_Size=10240;  // maximum file size (bytes) that can be up
 
 // Thermocouple converters on HSPI (MOSI-13, MISO-12, CLK-14). A = kiln, B = housing (optional).
 #define MAXCS1  27    // CS of thermocouple A (kiln)
+#ifndef NO_HOUSING_TC
 #define MAXCS2  15    // CS of thermocouple B (housing) - comment out if no second thermocouple
+#endif
 #define HSPI_SCK  14
 #define HSPI_MISO 12  // strapping pin - see CLAUDE.md
 #define HSPI_MOSI 13
 
 // MAX31856 (default): thermocouple type set here, fault register, mains-frequency rejection, open-circuit detection.
 // Comment TC_CHIP_MAX31856 out for the legacy MAX31855 boards (type K only, fixed by the chip).
+#ifndef TC_LEGACY_MAX31855
 #define TC_CHIP_MAX31856
+#endif
 // Thermocouple TYPE - must match the probe. A wrong type gives a WRONG TEMPERATURE with no error: a type N probe read
 // as type K shows ~135 C too LOW at 1200 C, and the kiln overfires. Check the probe label/wire colours.
 // Compile-time on purpose: it can't be changed by a config file or the web page. Logged at boot and in every firing log.
@@ -54,7 +58,9 @@ static_assert(TC_MAINS_HZ==50 || TC_MAINS_HZ==60, "TC_MAINS_HZ must be 50 or 60"
 // (~1.65 V) by a divider + capacitor. Used for the welded-contactor / low-current checks and energy logging.
 // GPIO33 = ADC1 (works with WiFi on). Without a CT and bias circuit the pin floats and the "current while OFF" check
 // will (correctly) refuse to trust it - comment ENERGY_MON_PIN out only if there is no CT at all.
+#ifndef NO_CT
 #define ENERGY_MON_PIN 33
+#endif
 #define CT_AMPS_PER_VOLT 30.0   // A per V RMS of your CT (SCT-013-030: 30, SCT-013-050: 50)
 #define MAINS_HZ 60             // the CT is sampled over 2 whole mains cycles
 #define MAINS_VOLTAGE 240       // for energy logging only
@@ -195,6 +201,7 @@ int Program_run_step=-1;          // at which step are we now... (has to be it -
 uint16_t Program_start_temp=0;    // temperature on start of the program
 uint8_t Program_error=0;          // if program finished with errors - remember number
 byte TempA_errors=0,TempB_errors=0; // how many temperature read errors we have skipped
+volatile uint32_t TempA_last_ok_ms=0;  // millis() of the last good kiln temperature reading (freshness check)
 
 PROGRAM_RUN_STATE Program_run_state=PR_NONE; // running program state
 const char *Prog_Run_Names[] = {"unknown","Ready","Running","Paused","Aborted","Ended","Waiting"};
