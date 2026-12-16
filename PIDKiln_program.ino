@@ -214,7 +214,12 @@ boolean Initialize_program_to_run(){
 //
 boolean Load_program_to_run(){
   Control_task_check("Load_program_to_run");
-  
+
+  LockGuard prg(Program_mutex,PROGRAM_LOCK_CONTROL_MS);   // staged program in, run program out - readers in web/input
+  if(!prg.ok){
+    DBG dbgLog(LOG_ERR,"[PRG] Program data busy - load refused, try again\n");
+    return false;
+  }
   if(!Initialize_program_to_run()) return false;
   Program_run=(PROGRAM *)MALLOC(sizeof(PROGRAM)*Program_size);
   for(uint8_t a=0;a<Program_size;a++) Program_run[a]=Program[a];
@@ -458,6 +463,11 @@ boolean Quick_program_to_run(uint16_t temp, uint16_t togo, uint16_t dwell){
 const char *desc="Manually created quick program.", *name="QuickProgram";
 
   if(temp>Prefs[PRF_MAX_TEMP].value.uint16) temp=Prefs[PRF_MAX_TEMP].value.uint16;
+  LockGuard prg(Program_mutex,PROGRAM_LOCK_CONTROL_MS);
+  if(!prg.ok){
+    DBG dbgLog(LOG_ERR,"[PRG] Program data busy - quick program refused, try again\n");
+    return false;
+  }
   if(!Initialize_program_to_run()) return false;
   Program_run_desc=(char *)MALLOC(strlen(desc)+1);
   strcpy(Program_run_desc,desc);
@@ -656,7 +666,11 @@ uint32_t now;
       }
 #endif
       // Do Main view screen refreshing if there is a program and if it's running
-      if(LCD_State==SCR_MAIN_VIEW && Program_run_size && LCD_Main==MAIN_VIEW1) LCD_display_mainv1();
+      // Try-lock only: if a menu is being drawn, skip this redraw rather than stall the control loop
+      if(LCD_State==SCR_MAIN_VIEW && Program_run_size && LCD_Main==MAIN_VIEW1){
+        LockGuard lcd(LCD_mutex,0);
+        if(lcd.ok) LCD_display_mainv1();
+      }
 
       if(program_is_active(Program_run_state)){
         // Do all the program recalc
@@ -666,7 +680,10 @@ uint32_t now;
           SAFETY_Check();
         }else if(cnt1==9){
           cnt1=0;
-          if(LCD_Main==MAIN_VIEW2 && (Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED)) LCD_display_mainv2();
+          if(LCD_State==SCR_MAIN_VIEW && LCD_Main==MAIN_VIEW2 && (Program_run_state==PR_RUNNING || Program_run_state==PR_PAUSED)){   // was missing the screen check: drew over menus
+            LockGuard lcd(LCD_mutex,0);
+            if(lcd.ok) LCD_display_mainv2();
+          }
           DBG dbgLog(LOG_INFO,"[PRG] Pid_out RAW:%.2f Pid_out:%.2f Now-window:%d WindowSize:%d Prg_state:%d\n",pid_out,pid_out*PID_WINDOW_DIVIDER,(now - HeaterWindow.start_ms), Prefs[PRF_PID_WINDOW].value.uint16, (byte)Program_run_state);
         }
        }

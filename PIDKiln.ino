@@ -108,6 +108,8 @@ void setup() {
   // Drive all heater/alarm outputs LOW before anything else (WiFi connect, SPIFFS mount etc. can take seconds).
   // External pull-down resistors are still required to cover the reset/boot window before this line runs.
   Setup_Outputs_Safe();
+  LCD_mutex=xSemaphoreCreateRecursiveMutex();       // before any task that draws or touches program data starts
+  Program_mutex=xSemaphoreCreateRecursiveMutex();
 
 // Task watchdog: idle tasks are unsubscribed (so a hung Webserver/AsyncTCP does not reset the device and ruin
 // a firing), but the watchdog itself stays enabled with panic/reset. Program_Loop() subscribes itself in its task,
