@@ -783,6 +783,24 @@ void test_seq_zero_ramp_sets_target_at_dwell(){
   TEST_ASSERT_EQUAL(STEP_END, seq_run(q, t, 5*60+30, p, 2, 20, st, step, set, incr));
 }
 
+/*
+** "Target not reached": a program that ran to its end but whose peak kiln temperature stayed below its peak target
+*/
+void test_peak_target_is_highest_step(){
+  PROGRAM p[] = {{120,100,60},{1186,300,10},{1000,60,0}};   // cooling tail after the peak
+  TEST_ASSERT_EQUAL_UINT16(1186, program_peak_target(p, 3));
+  TEST_ASSERT_EQUAL_UINT16(0, program_peak_target(p, 0));
+}
+
+void test_target_not_reached_tolerance(){
+  PROGRAM p[] = {{120,100,0},{1186,300,10},{1000,60,0}};
+  TEST_ASSERT_FALSE(target_not_reached(1190, p, 3, 15));
+  TEST_ASSERT_FALSE(target_not_reached(1171, p, 3, 15));   // exactly at the tolerance: ok
+  TEST_ASSERT_TRUE(target_not_reached(1170.9, p, 3, 15));
+  TEST_ASSERT_TRUE(target_not_reached(804, p, 3, 15));
+  TEST_ASSERT_FALSE(target_not_reached(0, p, 0, 15));       // no program: nothing to judge
+}
+
 void test_tc_type_codes(){
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('K'));
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('k'));
@@ -1068,6 +1086,8 @@ int main(int, char **){
   RUN_TEST(test_seq_first_step_ramps_from_kiln_temp);
   RUN_TEST(test_seq_pause_holds_set_point_and_step);
   RUN_TEST(test_seq_zero_ramp_sets_target_at_dwell);
+  RUN_TEST(test_peak_target_is_highest_step);
+  RUN_TEST(test_target_not_reached_tolerance);
   RUN_TEST(test_tc_type_codes);
   RUN_TEST(test_tc_cr0_expected);
   RUN_TEST(test_tc_decode_temperatures);

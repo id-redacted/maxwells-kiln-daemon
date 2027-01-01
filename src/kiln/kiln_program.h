@@ -38,6 +38,17 @@ struct StepSequencer {
                    PROGRAM_RUN_STATE &state, int &step, double &set_temp, float &temp_incr);
 };
 
+/*
+** Underfire check at the end of a program. Steps are time-based, so a kiln short of power (worn or dead element) ends
+** the program on time but below target. The firmware latches the alarm (PR_ERR_TARGET_NOT_REACHED) when the peak
+** measured kiln temperature of the whole firing stayed more than tolerance_c below the program's highest target.
+** Judged on the peak, so a controlled-cooling tail after the top temperature doesn't count against it.
+*/
+uint16_t program_peak_target(const PROGRAM *prog, uint16_t size);
+inline bool target_not_reached(double peak_measured_c, const PROGRAM *prog, uint16_t size, double tolerance_c){
+  return size > 0 && peak_measured_c < program_peak_target(prog, size) - tolerance_c;
+}
+
 // Kiln temperature low-pass filter applied to each 1 Hz thermocouple reading (~10 s time constant)
 inline double filter_kiln_temp(double prev_c, double reading_c){ return prev_c*0.9 + reading_c*0.1; }
 

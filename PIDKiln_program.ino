@@ -380,7 +380,16 @@ static uint16_t cnt1=1;
                              Program_run_state,Program_run_step,set_temp,temp_incr);
   switch(act){
     case STEP_IDLE: return;
-    case STEP_END: END_Program(); return;
+    case STEP_END:
+      // Ran to its end on time - but did the kiln get there? (worn/dead element: time-based steps end anyway)
+      if(target_not_reached(Program_peak_temp,Program_run,Program_run_size,UNDERFIRE_TOLERANCE_C)){
+        DBG dbgLog(LOG_ERR,"[PRG] !!! Target not reached: peak kiln temperature %.0fC, program peak %dC - elements or kiln short of power?\n",
+                   Program_peak_temp,(int)program_peak_target(Program_run,Program_run_size));
+        Program_error=PR_ERR_TARGET_NOT_REACHED;   // in the firing log
+        END_Program();                             // outputs off, log closed - the firing is over either way
+        START_Alarm(PR_ERR_TARGET_NOT_REACHED);    // latched: someone has to look at the ware and the elements
+      }else END_Program();
+      return;
     case STEP_PAUSED: Program_recalculate_ETA(false); return;
     case STEP_THRESHOLD:
       DBG dbgLog(LOG_INFO,"[PRG] Temperature in TEMP_THRESHOLD. Kiln_temp:%.1f Set_temp:%.1f Window:%d\n",kiln_temp,set_temp,(int)Prefs[PRF_PID_TEMP_THRESHOLD].value.int16);
@@ -494,6 +503,7 @@ void START_Program(){
   // Initialise everything first and publish PR_RUNNING LAST - Program_Loop (other core) acts on the state at once.
   // The safety contactor (EMR) is closed by Program_Loop, which owns the outputs while a program is active.
   Program_start_temp=kiln_temp;
+  Program_peak_temp=kiln_temp;
   Energy_Usage=0;
 #ifdef ENERGY_MON_PIN
   CT_Low_Warnings=0;
@@ -626,6 +636,7 @@ uint32_t now;
       }
 
       if(program_is_active(Program_run_state)){
+        if(kiln_temp>Program_peak_temp) Program_peak_temp=kiln_temp;
         // Do all the program recalc
         Program_calculate_steps();
 

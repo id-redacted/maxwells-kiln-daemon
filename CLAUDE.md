@@ -68,7 +68,8 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
   thermal model of the kiln (`kiln_model.h`), through the firmware's own `StepSequencer`, `filter_kiln_temp`, the real PID library
   (br3ttb/PID, via `test/shim/WProgram.h`), `RelayWindow`, `RunawayDetector` and `check_limits` (`firing_sim.h`).
   - Scenarios: bisque 04 and glaze 5 reach target; total element failure, thermocouple out of the kiln and MAX_Temperature abort;
-    contactor closes at most once per window; known limits (below).
+    weak elements and half power end with the underfire alarm (error 18), 95% power and a controlled-cooling tail don't;
+    contactor closes at most once per window.
   - `firing_sim.h` mirrors `Program_Loop`/`START_Program`/`SAFETY_Check` by hand. **Change it when you change that control path.**
   - The model is a guess, not fitted to the Gare 1818. Fit `KilnModelParams` to the first real firing log before trusting absolute numbers.
   - `SIM_CSV_DIR=/some/dir pio test -e native -f test_native_firing` writes a per-minute trace of each scenario.
@@ -139,10 +140,13 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
 - **CT windows with a sampling hole** (more than 1 ms, or fewer than 100 samples; usually preemption) are discarded as "no evidence" (`ct_window_ok`).
 - **Setup order:** the thermocouple CS pins are driven HIGH in `Setup_Outputs_Safe`, and `Setup_Addons` runs before `Program_Setup` starts the control task.
 - `kiln_temp` is low-pass filtered (0.9/0.1 at 1 Hz, about 10 s time constant, `filter_kiln_temp`), which lags the real temperature.
-- **Silent underfiring (known limit, shown by the simulation):** steps are time-based, and the runaway check only needs 5 °C per
-  `Thermal_Runaway` minutes. A kiln short of power (worn elements, one element dead) keeps climbing that fast until near its ceiling,
-  so the program ends normally (error 0, no alarm) below target: in the model, 80% power ends cone 5 at ~1100 °C and half power
-  from hour 4 at ~800 °C. `PID_Temp_Threshold` (e.g. 20) makes such a kiln stall in THRESHOLD and abort with error 13 instead.
+- **Underfire alarm (error 18):** steps are time-based, and the runaway check only needs 5 °C per `Thermal_Runaway` minutes.
+  A kiln short of power (worn elements, one element dead) keeps climbing that fast until near its ceiling, so the program runs to
+  its end below target (in the model: 80% power ends cone 5 at ~1100 °C; half power from hour 4 at ~800 °C).
+  When a program runs to its end with the peak `kiln_temp` (`Program_peak_temp`) more than `UNDERFIRE_TOLERANCE_C` (15, PIDKiln.h)
+  below its highest step target (`target_not_reached`, tested), `END_Program` runs as usual and then the alarm latches with
+  `PR_ERR_TARGET_NOT_REACHED`; the firing log says so. Judged on the peak, so a controlled-cooling tail doesn't trip it.
+  A user End or an abort is not checked. `PID_Temp_Threshold` (e.g. 20) catches it earlier: the kiln stalls in THRESHOLD and aborts with error 13.
 - **Contactor wear:** with the 30 s window the control contactor closes about once per window while the PID is between 0 and 100%:
   ~1100 closes per cone 5 firing and ~1400 per bisque in the model. Check the contactor's rated electrical life against that.
 - A failed SPIFFS mount returns early from `setup()`. Outputs stay LOW, but the device appears dead with no error shown.
@@ -192,7 +196,8 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
   A firing is never resumed. If NVS doesn't open, the boot log says power loss won't be detected.
 - Error numbers (`PROGRAM_ERROR_STATE`): 0 file load, 1 line too long, 2 bad char, 3 too hot, 4 too cold, 5 housing too hot,
   6 TC-A not connected, 7 TC-A error, 8 TC-A probe, 9 TC-B not connected, 10 TC-B error, 11 TC-B probe, 12 user abort,
-  13 thermal runaway, 14 abnormal reset, 15 current while OFF, 16 temperature stale, 17 firing interrupted (power loss). These are not the program-file error codes, which are listed above.
+  13 thermal runaway, 14 abnormal reset, 15 current while OFF, 16 temperature stale, 17 firing interrupted (power loss),
+  18 target not reached (program ended underfired; the state is ENDED, not ABORTED). These are not the program-file error codes, which are listed above.
 
 ## CT current checks
 - **Reading the CT:** GPIO33 (ADC1). `Power_Loop` is the only reader. Every 500 ms it samples `analogReadMilliVolts` for 2 whole mains cycles
@@ -267,6 +272,10 @@ Use LEDs or a lamp load on the relay-driver outputs, never the kiln. Scope or lo
   4. Power-cycle with no program running. No alarm is raised.
   5. Start a lamp-load program, then pull the power. On power-up, ALARM is HIGH with error 17, nothing restarts, and both outputs stay LOW. Acknowledge it.
   6. Abort a program (error 12) and power-cycle before acknowledging. The alarm comes back as error 12.
+- Underfire alarm: load the one-line program `60:5:1` (60 °C in 5 min, 1 min dwell) and keep the thermocouple at room temperature,
+  away from the lamp. The program ends after 6 min (before the 20 min runaway window). Both outputs go OFF, ALARM goes HIGH with error 18,
+  Start is refused until acknowledged, and the firing log shows "did not reach its target". Repeat with a heat gun holding the
+  thermocouple above 50 °C through the dwell: no alarm.
 - Runaway: disconnect the lamp load or pull the thermocouple from the heat source while heat is requested. Expect an abort after `Thermal_Runaway` minutes.
 - Force `PR_THRESHOLD`, then abort and "End" from web and LCD. Both outputs must go OFF.
 - Command queue:

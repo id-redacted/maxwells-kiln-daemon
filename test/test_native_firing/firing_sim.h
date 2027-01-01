@@ -31,6 +31,7 @@ struct SimConfig {
   uint16_t runaway_min = 20;        // Thermal_Runaway
   uint16_t max_temp = 1260;         // MAX_Temperature
   uint8_t min_temp = 10;            // MIN_Temperature
+  double underfire_tol = 15;        // UNDERFIRE_TOLERANCE_C
   // kiln and faults
   KilnModelParams kiln;
   double power_factor = 1.0;        // element wear: fraction of rated power
@@ -43,7 +44,8 @@ struct SimConfig {
 
 struct SimResult {
   PROGRAM_RUN_STATE state = PR_READY;
-  uint8_t error = 0;
+  uint8_t error = 0;                // abort error, or PR_ERR_TARGET_NOT_REACHED (program ENDED, alarm latched)
+  bool alarm = false;               // alarm latched at the end
   double end_s = 0;                 // program end or abort
   double peak_chamber = 0;          // true kiln temperature
   double peak_measured = 0;         // kiln_temp as the controller saw it
@@ -66,7 +68,7 @@ inline SimResult run_firing(const std::vector<PROGRAM> &prog, const SimConfig &c
   if(csv) fprintf(csv, "t_h,chamber_c,measured_c,set_c,pid_on_ms,state,step\n");
 
   // firmware globals
-  double kiln_temp = 0, set_temp = 0, pid_out = 0;
+  double kiln_temp = 0, set_temp = 0, pid_out = 0, peak_temp = 0;
   float temp_incr = 0;
   int step = -1;
   PROGRAM_RUN_STATE state = PR_READY;
@@ -85,7 +87,7 @@ inline SimResult run_firing(const std::vector<PROGRAM> &prog, const SimConfig &c
 
   auto now_s = [&]{ return g_sim_ms/1000.0; };
   auto mono = [&]{ return (int64_t)(g_sim_ms/1000); };
-  auto abort_prog = [&](uint8_t err){ r.error = err; state = PR_ABORTED; r.end_s = now_s(); };
+  auto abort_prog = [&](uint8_t err){ r.error = err; r.alarm = true; state = PR_ABORTED; r.end_s = now_s(); };
 
   for(uint64_t i = 0; now_s() < cfg.max_hours*3600.0; i++){
     bool active = program_is_active(state);
@@ -99,6 +101,7 @@ inline SimResult run_firing(const std::vector<PROGRAM> &prog, const SimConfig &c
 
       if(i == 0){   // START_Program (after the first reading, as on the device)
         runaway.reset();
+        peak_temp = kiln_temp;
         pid.SetTunings(cfg.kp, cfg.ki, cfg.kd, cfg.poe);
         steps.start(mono(), step);
         steps.tick(mono(), prog.data(), prog.size(), kiln_temp, cfg.threshold, state, step, set_temp, temp_incr);
@@ -108,8 +111,12 @@ inline SimResult run_firing(const std::vector<PROGRAM> &prog, const SimConfig &c
         state = PR_RUNNING;
         active = true;
       }else if(active){
+        if(kiln_temp > peak_temp) peak_temp = kiln_temp;
         STEP_ACTION a = steps.tick(mono(), prog.data(), prog.size(), kiln_temp, cfg.threshold, state, step, set_temp, temp_incr);
-        if(a == STEP_END){ state = PR_ENDED; r.end_s = now_s(); }
+        if(a == STEP_END){
+          state = PR_ENDED; r.end_s = now_s();
+          if(target_not_reached(peak_temp, prog.data(), prog.size(), cfg.underfire_tol)){ r.error = PR_ERR_TARGET_NOT_REACHED; r.alarm = true; }
+        }
         else if(cnt1 == 6){   // SAFETY_Check
           if(runaway.update(g_sim_ms, set_temp, kiln_temp, cfg.runaway_min)) abort_prog(PR_ERR_THERMAL_RUNAWAY);
           else{

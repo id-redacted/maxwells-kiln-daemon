@@ -61,3 +61,9 @@ STEP_ACTION act = STEP_IDLE;
     set_temp = ramp_setpoint(set_temp, temp_incr, prog[step].temp);
   return act;
 }
+
+uint16_t program_peak_target(const PROGRAM *prog, uint16_t size){
+uint16_t peak = 0;
+  for(uint16_t i = 0; i < size; i++) if(prog[i].temp > peak) peak = prog[i].temp;
+  return peak;
+}

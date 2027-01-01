@@ -197,6 +197,8 @@ time_t Program_run_start=0;       // date/time of started program
 time_t Program_run_end=0;         // date/time when program ends - during program it's ETA
 int Program_run_step=-1;          // at which step are we now... (has to be it - so we can give it -1)
 uint16_t Program_start_temp=0;    // temperature on start of the program
+double Program_peak_temp=0;       // highest kiln_temp during the program (underfire check at the end)
+#define UNDERFIRE_TOLERANCE_C 15  // alarm if the program ends with the kiln never within this of its highest target
 uint8_t Program_error=0;          // if program finished with errors - remember number
 byte TempA_errors=0,TempB_errors=0; // how many temperature read errors we have skipped
 volatile uint32_t TempA_last_ok_ms=0;

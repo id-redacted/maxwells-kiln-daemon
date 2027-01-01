@@ -110,7 +110,8 @@ char str[33];
     if(CT_Low_Warnings) LOGFile.printf("!!! Low heater current warnings: %u (below %.1f A while ON) - check elements\n",(unsigned)CT_Low_Warnings,Prefs[PRF_CT_ON_MIN].value.vfloat);
 #endif
     if(Program_error){
-      LOGFile.printf("Program aborted with error: %d\n",Program_error);
+      if(Program_error==PR_ERR_TARGET_NOT_REACHED) LOGFile.printf("!!! Program ended but did not reach its target: peak %.1fC (error %d)\n",Program_peak_temp,Program_error);
+      else LOGFile.printf("Program aborted with error: %d\n",Program_error);
     }
     LOGFile.flush();
     LOGFile.close();

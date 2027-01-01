@@ -37,6 +37,7 @@ typedef enum {
   PR_ERR_CURRENT_WHEN_OFF,// CT measured heater current while the outputs command it OFF (welded contactor, wiring fault)
   PR_ERR_TEMP_STALE,      // no good kiln temperature reading for grace + 3 s while firing (read path stopped)
   PR_ERR_FIRING_INTERRUPTED, // booted with the persisted "firing" flag set: power loss / reset mid-firing
+  PR_ERR_TARGET_NOT_REACHED, // program ran to its end, but the kiln never got within UNDERFIRE_TOLERANCE_C of its peak target
   PR_ERR_end
 } PROGRAM_ERROR_STATE;
 

@@ -40,6 +40,7 @@ void test_bisque_04_reaches_target(){
   SimResult r = run_firing(BISQUE_04, c); print_result("bisque 04", r);
   TEST_ASSERT_EQUAL(PR_ENDED, r.state);
   TEST_ASSERT_EQUAL_UINT8(0, r.error);
+  TEST_ASSERT_FALSE(r.alarm);
   TEST_ASSERT_DOUBLE_WITHIN(10, 1060, r.peak_chamber);
   TEST_ASSERT_DOUBLE_WITHIN(10, 1060, r.final_dwell_min);
   TEST_ASSERT_TRUE(r.max_over_set < 10);     // true kiln temperature never more than 10 C above the set point
@@ -51,6 +52,7 @@ void test_glaze_5_reaches_target(){
   SimResult r = run_firing(GLAZE_5, c); print_result("glaze 5", r);
   TEST_ASSERT_EQUAL(PR_ENDED, r.state);
   TEST_ASSERT_EQUAL_UINT8(0, r.error);
+  TEST_ASSERT_FALSE(r.alarm);
   TEST_ASSERT_DOUBLE_WITHIN(10, 1186, r.peak_chamber);
   TEST_ASSERT_DOUBLE_WITHIN(10, 1186, r.final_dwell_min);
   TEST_ASSERT_TRUE(r.max_over_set < 10);
@@ -106,26 +108,46 @@ void test_max_temperature_aborts(){
 }
 
 /*
-** KNOWN LIMITS - steps are time-based, and the runaway check only needs 5 C per Thermal_Runaway minutes.
-** A kiln that is short of power still climbs that fast until it is close to its ceiling, so the program ends
-** "normally" (error 0, no alarm) with the ware underfired. Not a fire hazard, but a silent bad firing.
-** PID_Temp_Threshold turns it into an alarm (see below); a CT_On_Min_Current warning may also show it.
+** Underfiring: steps are time-based and the runaway check only needs 5 C per Thermal_Runaway minutes, so a kiln short of
+** power still climbs "fast enough" until close to its ceiling and the program runs to its end below target.
+** The end-of-program check (target_not_reached) latches the alarm with error 18 instead of ending silently.
 */
-void test_known_limit_weak_elements_underfire_silently(){
+void test_weak_elements_end_with_target_not_reached_alarm(){
   SimConfig c = cfg("glaze5_weak"); c.power_factor = 0.8;
   SimResult r = run_firing(GLAZE_5, c); print_result("glaze 5, elements at 80%", r);
   TEST_ASSERT_EQUAL(PR_ENDED, r.state);
-  TEST_ASSERT_EQUAL_UINT8(0, r.error);
+  TEST_ASSERT_EQUAL_UINT8(PR_ERR_TARGET_NOT_REACHED, r.error);
+  TEST_ASSERT_TRUE(r.alarm);
   TEST_ASSERT_TRUE(r.peak_chamber < 1186 - 50);
   assert_outputs_safe(r, c);
 }
 
-void test_known_limit_half_power_mid_firing_not_detected(){
+void test_half_power_mid_firing_ends_with_target_not_reached_alarm(){
   SimConfig c = cfg("glaze5_halfpower"); c.element_fail_at_s = 4*3600; c.element_fail_factor = 0.5;
   SimResult r = run_firing(GLAZE_5, c); print_result("glaze 5, half power from 4h", r);
   TEST_ASSERT_EQUAL(PR_ENDED, r.state);
+  TEST_ASSERT_EQUAL_UINT8(PR_ERR_TARGET_NOT_REACHED, r.error);
+  TEST_ASSERT_TRUE(r.alarm);
+  assert_outputs_safe(r, c);
+}
+
+void test_slightly_weak_kiln_within_tolerance_no_alarm(){
+  // 95% power: the last ramp lags a little, the dwell still gets within the tolerance - no false alarm
+  SimConfig c = cfg("glaze5_95"); c.power_factor = 0.95;
+  SimResult r = run_firing(GLAZE_5, c); print_result("glaze 5, elements at 95%", r);
+  TEST_ASSERT_EQUAL(PR_ENDED, r.state);
   TEST_ASSERT_EQUAL_UINT8(0, r.error);
-  TEST_ASSERT_TRUE(r.peak_chamber < 1186 - 300);
+  TEST_ASSERT_FALSE(r.alarm);
+}
+
+void test_controlled_cooling_tail_no_alarm(){
+  // peak 1186, then a controlled cool to 950: the kiln is judged on its peak, not on the last step
+  static const std::vector<PROGRAM> GLAZE_5_COOL = {{120,100,0},{1080,384,0},{1186,106,10},{950,120,30}};
+  SimConfig c = cfg("glaze5_cool");
+  SimResult r = run_firing(GLAZE_5_COOL, c); print_result("glaze 5 + controlled cool", r);
+  TEST_ASSERT_EQUAL(PR_ENDED, r.state);
+  TEST_ASSERT_EQUAL_UINT8(0, r.error);
+  TEST_ASSERT_FALSE(r.alarm);
   assert_outputs_safe(r, c);
 }
 
@@ -157,8 +179,10 @@ int main(int, char **){
   RUN_TEST(test_thermocouple_out_of_kiln_aborts_with_runaway);
   RUN_TEST(test_thermocouple_out_near_top_aborts_with_runaway);
   RUN_TEST(test_max_temperature_aborts);
-  RUN_TEST(test_known_limit_weak_elements_underfire_silently);
-  RUN_TEST(test_known_limit_half_power_mid_firing_not_detected);
+  RUN_TEST(test_weak_elements_end_with_target_not_reached_alarm);
+  RUN_TEST(test_half_power_mid_firing_ends_with_target_not_reached_alarm);
+  RUN_TEST(test_slightly_weak_kiln_within_tolerance_no_alarm);
+  RUN_TEST(test_controlled_cooling_tail_no_alarm);
   RUN_TEST(test_threshold_turns_weak_elements_into_an_alarm);
   RUN_TEST(test_threshold_does_not_disturb_a_healthy_firing);
   return UNITY_END();
