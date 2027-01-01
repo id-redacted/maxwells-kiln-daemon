@@ -6,6 +6,7 @@
 #include "src/kiln/kiln_safety.h"
 #include "src/kiln/kiln_config.h"
 #include "src/kiln/kiln_control.h"
+#include "src/kiln/kiln_program.h"
 
 /* 
 ** Some definitions - usually you should not edit this, but you may want to
@@ -181,11 +182,7 @@ const uint8_t SCR_MENU_MIDDLE=3;  // middle of the menu, where choosing will be 
 ** Kiln program variables
 **
 */
-struct PROGRAM {
-  uint16_t temp;
-  uint16_t togo;
-  uint16_t dwell;
-};
+// struct PROGRAM (temp, togo, dwell) is in src/kiln/kiln_program.h
 // maxinum number of program lines (this goes to memory - so be careful)
 #define MAX_PRG_LENGTH 40
 

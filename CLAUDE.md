@@ -61,9 +61,17 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
 - **New safety logic goes into `src/kiln/` with tests first.** Keep hardware, globals and logging out of it.
 - The tests are characterisation tests: they pin current behaviour. "KNOWN BUG" tests document behaviour that a follow-up will fix.
   When fixing one, change the expectation in the same commit as the code.
-- Covered: which command may run in which state (`command_allowed`), step-end and ramp-clamp helpers, and prefs/date parsing.
-  Not covered yet, because they still touch globals, PID and SPIFFS: the bodies of START/END/ABORT and the `Program_calculate_steps` state
-  machine (THRESHOLD entry and exit). On-target tests (pin states through reset, the TWDT firing) need a bench board.
+- Covered: which command may run in which state (`command_allowed`), step-end and ramp-clamp helpers, the step sequencer
+  (`StepSequencer` in `src/kiln/kiln_program`, which `Program_calculate_steps` calls) and prefs/date parsing.
+  Not covered: the bodies of START/END/ABORT (globals, SPIFFS). On-target tests (pin states through reset, the TWDT firing) need a bench board.
+- **Firing simulation** (`test/test_native_firing`, part of `pio test -e native`): whole programs run against a rough two-node
+  thermal model of the kiln (`kiln_model.h`), through the firmware's own `StepSequencer`, `filter_kiln_temp`, the real PID library
+  (br3ttb/PID, via `test/shim/WProgram.h`), `RelayWindow`, `RunawayDetector` and `check_limits` (`firing_sim.h`).
+  - Scenarios: bisque 04 and glaze 5 reach target; total element failure, thermocouple out of the kiln and MAX_Temperature abort;
+    contactor closes at most once per window; known limits (below).
+  - `firing_sim.h` mirrors `Program_Loop`/`START_Program`/`SAFETY_Check` by hand. **Change it when you change that control path.**
+  - The model is a guess, not fitted to the Gare 1818. Fit `KilnModelParams` to the first real firing log before trusting absolute numbers.
+  - `SIM_CSV_DIR=/some/dir pio test -e native -f test_native_firing` writes a per-minute trace of each scenario.
 
 ## Hardware design (target)
 - ESP32-WROVER. Pins: SSR1 (control) GPIO19, EMR (safety) GPIO21, ALARM GPIO26, HEARTBEAT GPIO25; HSPI MOSI13/MISO12/CLK14;
@@ -130,7 +138,13 @@ The in-memory program can't be replaced while active (`load_allowed()`): web loa
   `kiln_temp`/`case_temp` start from the first real reading. A MAX31856 that lost its configuration is re-initialised while idle (at most every 10 s).
 - **CT windows with a sampling hole** (more than 1 ms, or fewer than 100 samples; usually preemption) are discarded as "no evidence" (`ct_window_ok`).
 - **Setup order:** the thermocouple CS pins are driven HIGH in `Setup_Outputs_Safe`, and `Setup_Addons` runs before `Program_Setup` starts the control task.
-- `kiln_temp` is low-pass filtered (0.9/0.1 at 1 Hz, about 10 s time constant), which lags the real temperature.
+- `kiln_temp` is low-pass filtered (0.9/0.1 at 1 Hz, about 10 s time constant, `filter_kiln_temp`), which lags the real temperature.
+- **Silent underfiring (known limit, shown by the simulation):** steps are time-based, and the runaway check only needs 5 °C per
+  `Thermal_Runaway` minutes. A kiln short of power (worn elements, one element dead) keeps climbing that fast until near its ceiling,
+  so the program ends normally (error 0, no alarm) below target: in the model, 80% power ends cone 5 at ~1100 °C and half power
+  from hour 4 at ~800 °C. `PID_Temp_Threshold` (e.g. 20) makes such a kiln stall in THRESHOLD and abort with error 13 instead.
+- **Contactor wear:** with the 30 s window the control contactor closes about once per window while the PID is between 0 and 100%:
+  ~1100 closes per cone 5 firing and ~1400 per bisque in the model. Check the contactor's rated electrical life against that.
 - A failed SPIFFS mount returns early from `setup()`. Outputs stay LOW, but the device appears dead with no error shown.
 - `disableCore0WDT()/disableCore1WDT()` after the TWDT reconfigure are redundant, and they may log "failed to remove IDLE task".
 

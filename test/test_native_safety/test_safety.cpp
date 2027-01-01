@@ -11,6 +11,7 @@
 #include "../../src/kiln/kiln_safety.h"
 #include "../../src/kiln/kiln_config.h"
 #include "../../src/kiln/kiln_control.h"
+#include "../../src/kiln/kiln_program.h"
 
 void setUp(){}
 void tearDown(){}
@@ -733,6 +734,55 @@ void test_cmd_stop_classification(){
   TEST_ASSERT_FALSE(command_opens_outputs(CMD_LOAD));
 }
 
+/*
+** Step sequencer (firmware and host firing simulation share it)
+*/
+static STEP_ACTION seq_run(StepSequencer &q, int64_t &t, int secs, const PROGRAM *p, uint16_t n, double kiln,
+                           PROGRAM_RUN_STATE &st, int &step, double &set, float &incr){
+  STEP_ACTION last = STEP_IDLE;
+  for(int i=0; i<secs; i++){ STEP_ACTION a = q.tick(++t, p, n, kiln, -1, st, step, set, incr); if(a!=STEP_IDLE) last=a; if(a==STEP_END) break; }
+  return last;
+}
+
+void test_seq_first_step_ramps_from_kiln_temp(){
+  PROGRAM p[] = {{620,10,0}};   // 600 C in 10 min from 20 C = 1 C/s
+  StepSequencer q; int step; double set=0; float incr=0; PROGRAM_RUN_STATE st=PR_READY; int64_t t=1000;
+  q.start(t, step);
+  TEST_ASSERT_EQUAL(STEP_NEW_RAMP, q.tick(t, p, 1, 20, -1, st, step, set, incr));
+  TEST_ASSERT_EQUAL_INT(0, step);
+  TEST_ASSERT_FLOAT_WITHIN(0.001, 1.0, incr);
+  TEST_ASSERT_DOUBLE_WITHIN(0.01, 21, set);       // set point starts at the kiln temperature and ramps each tick
+  st=PR_RUNNING;
+  seq_run(q, t, 100, p, 1, 20, st, step, set, incr);
+  TEST_ASSERT_DOUBLE_WITHIN(0.01, 121, set);
+}
+
+void test_seq_pause_holds_set_point_and_step(){
+  PROGRAM p[] = {{620,10,0}};
+  StepSequencer q; int step; double set=0; float incr=0; PROGRAM_RUN_STATE st=PR_READY; int64_t t=0;
+  q.start(t, step); q.tick(t, p, 1, 20, -1, st, step, set, incr); st=PR_RUNNING;
+  seq_run(q, t, 60, p, 1, 20, st, step, set, incr);
+  double held=set;
+  st=PR_PAUSED;
+  seq_run(q, t, 3600, p, 1, 20, st, step, set, incr);   // an hour paused: no ramp, no step end
+  TEST_ASSERT_EQUAL_DOUBLE(held, set);
+  TEST_ASSERT_EQUAL_INT(0, step);
+  st=PR_RUNNING;
+  TEST_ASSERT_EQUAL(STEP_END, seq_run(q, t, 700, p, 1, 20, st, step, set, incr));   // then the remaining ~9 min
+}
+
+void test_seq_zero_ramp_sets_target_at_dwell(){
+  PROGRAM p[] = {{100,1,0},{500,0,5}};   // togo 0: no ramp, the dwell sets 500 directly (full-power climb)
+  StepSequencer q; int step; double set=0; float incr=0; PROGRAM_RUN_STATE st=PR_READY; int64_t t=0;
+  q.start(t, step); q.tick(t, p, 2, 20, -1, st, step, set, incr); st=PR_RUNNING;
+  seq_run(q, t, 80, p, 2, 20, st, step, set, incr);
+  TEST_ASSERT_EQUAL_INT(1, step);
+  TEST_ASSERT_EQUAL_FLOAT(0, incr);
+  seq_run(q, t, 20, p, 2, 20, st, step, set, incr);
+  TEST_ASSERT_EQUAL_DOUBLE(500, set);
+  TEST_ASSERT_EQUAL(STEP_END, seq_run(q, t, 5*60+30, p, 2, 20, st, step, set, incr));
+}
+
 void test_tc_type_codes(){
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('K'));
   TEST_ASSERT_EQUAL_UINT8(3, tc_type_code('k'));
@@ -1015,6 +1065,9 @@ int main(int, char **){
   RUN_TEST(test_cmd_load_and_quick_only_when_not_active);
   RUN_TEST(test_cmd_ack_and_retune);
   RUN_TEST(test_cmd_stop_classification);
+  RUN_TEST(test_seq_first_step_ramps_from_kiln_temp);
+  RUN_TEST(test_seq_pause_holds_set_point_and_step);
+  RUN_TEST(test_seq_zero_ramp_sets_target_at_dwell);
   RUN_TEST(test_tc_type_codes);
   RUN_TEST(test_tc_cr0_expected);
   RUN_TEST(test_tc_decode_temperatures);
