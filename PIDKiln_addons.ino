@@ -173,7 +173,7 @@ static bool seeded=false;
 
   int_temp = (int_temp+t.cj_c)/2;
   if(!seeded){ kiln_temp=t.tc_c; seeded=true; }   // start from the real temperature, not 20 C through the filter
-  else kiln_temp=(kiln_temp*0.9+t.tc_c*0.1);    // We try to make bigger hysteresis
+  else kiln_temp=filter_kiln_temp(kiln_temp,t.tc_c);   // ~10 s low-pass (src/kiln/kiln_program.h)
   TempA_last_ok_ms=millis();
   grace_on_ok(TempA_errors);  // Lower errors count after proper readout
 
@@ -258,7 +258,7 @@ double kiln_tmp1;
   int_temp = (int_temp+kiln_tmp1)/2;
   
   kiln_tmp1 = ThermocoupleA.getTemperature(raw);
-  kiln_temp=(kiln_temp*0.9+kiln_tmp1*0.1);    // We try to make bigger hysteresis
+  kiln_temp=filter_kiln_temp(kiln_temp,kiln_tmp1);
   TempA_last_ok_ms=millis();
 
   grace_on_ok(TempA_errors);  // Lower errors count after proper readout

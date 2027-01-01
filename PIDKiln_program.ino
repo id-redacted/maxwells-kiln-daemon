@@ -359,91 +359,53 @@ void Program_recalculate_ETA(boolean dwell=false){
 // Monotonic seconds since boot - step timing only (time() is for display and logs: NTP/clock resets move it)
 int64_t mono_s(){ return esp_timer_get_time()/1000000LL; }
 
-void Program_calculate_steps(boolean prg_start=false){
-static int64_t step_start,next_step_end;
-static uint16_t cnt1=1,cnt2=1;
-static boolean is_it_dwell=false;
+StepSequencer Steps;   // step timing and ramps - src/kiln/kiln_program (also run by the host firing simulation)
 
-  if(prg_start){  // starting program - do some startup stuff
-    Program_run_step=-1; cnt1=0;
-    step_start=mono_s();
-    next_step_end=step_start-1;   // there was no previous step - so it has ended NOW
-    cnt2=999;                // make sure we will parse first step
-    is_it_dwell=false;        // last step was dwell
+void Program_calculate_steps(boolean prg_start=false){
+static uint16_t cnt1=1;
+
+  if(prg_start){  // starting program
+    Steps.start(mono_s(),Program_run_step);
+    cnt1=0;
   }
 
-  // Logging stuff - cnt1 - counter for this. If Prefs[PRF_LOG_WINDOW].value.uint16 == 0 - no logging
+  // Logging - every LOG_Window seconds (0 = no logging)
   cnt1++;
   if(Prefs[PRF_LOG_WINDOW].value.uint16 && cnt1>Prefs[PRF_LOG_WINDOW].value.uint16){
     cnt1=1;
     Add_log_line();
   }
-    
-  // Program recalc stuff - cnt2 - counter for it
-  cnt2++;
-  if(cnt2>10){
-    cnt2=1;
 
-    if(Program_run_state==PR_PAUSED){   // if we are paused - calculate new ETA end exit
-      Program_recalculate_ETA(false);
-      next_step_end+=10;                // this is not precise but should be enough
+  STEP_ACTION act=Steps.tick(mono_s(),Program_run,Program_run_size,kiln_temp,Prefs[PRF_PID_TEMP_THRESHOLD].value.int16,
+                             Program_run_state,Program_run_step,set_temp,temp_incr);
+  switch(act){
+    case STEP_IDLE: return;
+    case STEP_END:
+      // Ran to its end on time - but did the kiln get there? (worn/dead element: time-based steps end anyway)
+      if(target_not_reached(Program_peak_temp,Program_run,Program_run_size,UNDERFIRE_TOLERANCE_C)){
+        DBG dbgLog(LOG_ERR,"[PRG] !!! Target not reached: peak kiln temperature %.0fC, program peak %dC - elements or kiln short of power?\n",
+                   Program_peak_temp,(int)program_peak_target(Program_run,Program_run_size));
+        Program_error=PR_ERR_TARGET_NOT_REACHED;   // in the firing log
+        END_Program();                             // outputs off, log closed - the firing is over either way
+        START_Alarm(PR_ERR_TARGET_NOT_REACHED);    // latched: someone has to look at the ware and the elements
+      }else END_Program();
       return;
-    }
-
-    if(Prefs[PRF_PID_TEMP_THRESHOLD].value.int16>-1 && set_temp){       // check if we are in threshold window and there is temperature set already - if not, pause
-      //DBG Serial.printf("[PRG] Temperature in TEMP_THRESHOLD. Kiln_temp:%.1f Set_temp:%.1f Window:%d\n",kiln_temp,set_temp,Prefs[PRF_PID_TEMP_THRESHOLD].value.int16);
-      if(kiln_temp+Prefs[PRF_PID_TEMP_THRESHOLD].value.int16 < set_temp || kiln_temp-Prefs[PRF_PID_TEMP_THRESHOLD].value.int16 > set_temp){   // set_temp must be between kiln_temp +/- temp_threshold 
-        DBG dbgLog(LOG_INFO,"[PRG] Temperature in TEMP_THRESHOLD. Kiln_temp:%.1f Set_temp:%.1f Window:%d\n",kiln_temp,set_temp,(int)Prefs[PRF_PID_TEMP_THRESHOLD].value.int16);
-        //PAUSE_Program();
-        Program_run_state=PR_THRESHOLD;
-        Program_recalculate_ETA(false);
-        next_step_end+=10; 
-        return;
-      }else if(Program_run_state==PR_THRESHOLD) Program_run_state=PR_RUNNING;     
-    }
-
-    // calculate next step
-    if(step_ended(step_start,next_step_end,mono_s())){
-      DBG dbgLog(LOG_DEBUG,"[DBG] Calculating new step!\n");
-      if(!is_it_dwell){  // we have finished full step togo+dwell (or this is first step)
-        Program_run_step++; // lets icrement step
-        
-        if(Program_run_step>=Program_run_size){  //we have passed the last step - end program
-          END_Program();
-          return;
-        }
-        DBG dbgLog(LOG_DEBUG,"[PRG] Calculating new NORMAL step!\n");
-        is_it_dwell=true;   // next step will be dwell
-        step_start=mono_s();
-        next_step_end=step_start+Program_run[Program_run_step].togo*60;
-        DBG dbgLog(LOG_DEBUG,"[PRG] Next step:%lld Start step:%lld Togo:%d Run_step:%d/%d Set_temp:%.3f\n",next_step_end,step_start,Program_run[Program_run_step].togo,Program_run_step,Program_run_size,set_temp);
-        
-        if(Program_run_step>0){ // is this a next step?
-          temp_incr=ramp_rate_per_s(Program_run[Program_run_step-1].temp,Program_run[Program_run_step].temp,Program_run[Program_run_step].togo);
-          DBG dbgLog(LOG_DEBUG,"[PRG] temp_inc:%f Step_temp:%d Step-1_temp:%d\n",temp_incr,Program_run[Program_run_step].temp,Program_run[Program_run_step-1].temp);
-        }else{      // or this is teh first one?
-          DBG dbgLog(LOG_DEBUG,"[DBG] First step.\n");
-          set_temp=kiln_temp;
-          temp_incr=ramp_rate_per_s(kiln_temp,Program_run[Program_run_step].temp,Program_run[Program_run_step].togo);
-        }
-        Program_recalculate_ETA(false);   // recalculate ETA for normal step
-      }else{
-        DBG dbgLog(LOG_DEBUG,"[DBG] Calculating new DWELL step!");
-        is_it_dwell=false;      // next step will be normal
-        temp_incr=0;
-        step_start=mono_s();
-        next_step_end=step_start+Program_run[Program_run_step].dwell*60;
-        set_temp=Program_run[Program_run_step].temp;
-        DBG dbgLog(LOG_DEBUG,"[PRG] Next step:%lld Start step:%lld Togo:%d Run_step:%d/%d Set_temp:%f\n",next_step_end,step_start,Program_run[Program_run_step].dwell,Program_run_step,Program_run_size,set_temp);
-        Program_recalculate_ETA(true);  // recalculate ETA for dwell
-      }
-    }
-    DBG dbgLog(LOG_INFO,"[PRG] Curr temp: %.0f, Set_temp: %.0f, Incr: %.2f Pid_out:%.2f Step: %d\n", kiln_temp, set_temp, temp_incr, pid_out*PID_WINDOW_DIVIDER, Program_run_step);
+    case STEP_PAUSED: Program_recalculate_ETA(false); return;
+    case STEP_THRESHOLD:
+      DBG dbgLog(LOG_INFO,"[PRG] Temperature in TEMP_THRESHOLD. Kiln_temp:%.1f Set_temp:%.1f Window:%d\n",kiln_temp,set_temp,(int)Prefs[PRF_PID_TEMP_THRESHOLD].value.int16);
+      Program_recalculate_ETA(false);
+      return;
+    case STEP_NEW_RAMP:
+      DBG dbgLog(LOG_DEBUG,"[PRG] New step %d/%d: ramp to %d C in %d min (%.3f C/s)\n",Program_run_step+1,Program_run_size,Program_run[Program_run_step].temp,Program_run[Program_run_step].togo,temp_incr);
+      Program_recalculate_ETA(false);
+      break;
+    case STEP_NEW_DWELL:
+      DBG dbgLog(LOG_DEBUG,"[PRG] Step %d/%d: dwell %d min at %.0f C\n",Program_run_step+1,Program_run_size,Program_run[Program_run_step].dwell,set_temp);
+      Program_recalculate_ETA(true);
+      break;
+    default: break;
   }
-
-  // increase desired temperature - but never past this step's target (a late step end holds it there)
-  if(Program_run_state!=PR_PAUSED && Program_run_state!=PR_THRESHOLD && Program_run_step>=0 && Program_run_step<Program_run_size)
-    set_temp=ramp_setpoint(set_temp,temp_incr,Program_run[Program_run_step].temp);
+  DBG dbgLog(LOG_INFO,"[PRG] Curr temp: %.0f, Set_temp: %.0f, Incr: %.2f Pid_out:%.2f Step: %d\n", kiln_temp, set_temp, temp_incr, pid_out*PID_WINDOW_DIVIDER, Program_run_step);
 }
 
 
@@ -541,6 +503,7 @@ void START_Program(){
   // Initialise everything first and publish PR_RUNNING LAST - Program_Loop (other core) acts on the state at once.
   // The safety contactor (EMR) is closed by Program_Loop, which owns the outputs while a program is active.
   Program_start_temp=kiln_temp;
+  Program_peak_temp=kiln_temp;
   Energy_Usage=0;
 #ifdef ENERGY_MON_PIN
   CT_Low_Warnings=0;
@@ -673,6 +636,7 @@ uint32_t now;
       }
 
       if(program_is_active(Program_run_state)){
+        if(kiln_temp>Program_peak_temp) Program_peak_temp=kiln_temp;
         // Do all the program recalc
         Program_calculate_steps();
 
